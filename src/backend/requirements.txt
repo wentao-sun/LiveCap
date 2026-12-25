@@ -1,0 +1,14 @@
+fastapi>=0.115
+uvicorn[standard]>=0.30
+pywebview>=5.0
+# 内置多平台直播流解析核心（DouyinLiveRecorder v4.0.7 MIT）
+httpx[http2]>=0.28.1
+pycryptodome>=3.20.0
+# 弹幕采集：HTTP + WebSocket + protobuf 解析 + B站 Brotli 解压 + 内置 V8 执行签名脚本
+requests>=2.31
+websocket-client>=1.7
+betterproto==2.0.0b6
+mini-racer>=0.12
+brotli>=1.1.0
+# 打包工具（仅构建桌面 exe 时需要）
+pyinstaller>=6.0

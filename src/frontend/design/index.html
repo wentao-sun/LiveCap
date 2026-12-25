@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>直播录制管理 · 界面设计</title>
+  <link rel="icon" href="recorder-icon.ico">
+  <link rel="stylesheet" href="design.css">
+  <script defer src="design.js"></script>
+</head>
+<body>
+  <a class="skip" href="#workspace">跳到工作区</a>
+  <aside>
+    <a class="brand" href="#home" aria-label="直播录制管理首页">
+      <img src="recorder-icon.png" alt="" width="40" height="40">
+      <span>直播录制管理<small>本地录制工作台</small></span>
+    </a>
+    <nav aria-label="工作台" id="nav"></nav>
+    <footer><span class="dot"></span><span>离线演示</span></footer>
+  </aside>
+  <section class="shell">
+    <header class="top"><span id="breadcrumb"></span><a href="#messages" class="inbox">消息中心 <span id="unread"></span></a></header>
+    <main id="workspace" tabindex="-1"></main>
+  </section>
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

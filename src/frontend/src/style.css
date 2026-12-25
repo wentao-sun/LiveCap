@@ -1,0 +1,127 @@
+:root {
+  font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+  color-scheme: light;
+  --desktop-bg: #f6f6f5;
+  --surface: #fff;
+  --surface-soft: #f8f9fb;
+  --surface-shadow: 0 2px 6px #1722330d;
+  --ink: #171d28;
+  --muted: #596171;
+  --nav-bg: #161c27;
+  --nav-accent: #ee695b;
+  --focus: #315aaf;
+  --writing-line: #efdbd6;
+  --closing: #344e87;
+  --closing-bg: #edf1fa;
+  --el-color-success: #1e6555;
+  --el-color-success-light-9: #e7f4ee;
+  --el-color-danger: #b93529;
+  --el-color-danger-light-9: #fbeae6;
+  --line: #e3e4e8;
+  --primary: #263752;
+  --selection: #eff4fc;
+  --writing: #a32e23;
+  --writing-bg: #fff7f5;
+  --waiting: #805115;
+  --waiting-bg: #fff1db;
+  --problem: #991b1b;
+  --problem-bg: #fef2f2;
+  --el-color-primary: var(--primary);
+  --el-color-primary-light-3: #465978;
+  --el-color-primary-light-5: #6c7d97;
+  --el-color-primary-light-7: #a2adc0;
+  --el-color-primary-light-8: #c6cdd9;
+  --el-color-primary-light-9: #eaf0f7;
+  --el-color-primary-dark-2: #1d2738;
+  --el-text-color-primary: var(--ink);
+  --el-text-color-regular: var(--muted);
+  --el-border-color-light: var(--line);
+  --el-bg-color-page: var(--desktop-bg);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+}
+
+body {
+  color: var(--ink);
+  background: var(--desktop-bg);
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+:where(button, a, [tabindex]):focus-visible,
+.el-button:focus-visible,
+.el-menu-item:focus-visible,
+.el-checkbox:has(input:focus-visible) .el-checkbox__inner {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.el-card {
+  --el-card-border-color: var(--line);
+  --el-card-border-radius: 16px;
+  --el-card-padding: 20px;
+}
+
+/* 通知直接定位显示，不依赖滑入动画：页面在后台或窗口未激活时
+   CSS transition 可能被节流，导致通知停在 translateX(100%) 的视口外。
+   标签同理，进入动画可能卡在 scaleX(0)、opacity 0。
+   强制归零，保证“网页无效”提醒与状态标签始终可见。 */
+.el-notification {
+  transform: translateX(0) !important;
+}
+
+.el-tag {
+  opacity: 1 !important;
+  transform: none !important;
+}
+.stop-scope-confirm .el-message-box__message {
+  white-space: pre-line;
+  max-height: 55vh;
+  overflow: auto;
+}
+
+.workspace-title {
+  margin: 0 0 16px;
+  color: var(--ink);
+  font-size: clamp(25px, 3.2vw, 36px);
+  font-weight: 720;
+  line-height: 1.2;
+}
+.el-button { --el-border-radius-base: 7px; }
+.el-input, .el-select { --el-border-radius-base: 7px; }
+.el-dialog { --el-dialog-border-radius: 12px; }
+.el-message-box { --el-messagebox-border-radius: 12px; }
+.el-table {
+  --el-table-header-bg-color: #f7f8f9;
+  --el-table-header-text-color: var(--muted);
+  --el-table-border-color: var(--line);
+}
+.el-card.is-never-shadow { box-shadow: var(--surface-shadow); }
+.el-card__header { background: var(--surface-soft); }
+.el-dialog, .el-drawer, .el-message-box { --el-bg-color: var(--surface); }
+.el-button { font-weight: 600; }
+.el-tag { --el-tag-border-radius: 6px; }
+
+
+@media (prefers-reduced-motion: no-preference) {
+  .workspace-page { animation: page-enter 160ms ease-out; }
+  .overview-hero .stat-card {
+    transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+  }
+}
+@keyframes page-enter {
+  from { opacity: .88; transform: translateY(3px); }
+  to { opacity: 1; transform: translateY(0); }
+}

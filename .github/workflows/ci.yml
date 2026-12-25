@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "使用说明.txt"
+      - "LICENSE"
+      - "THIRD_PARTY_NOTICES.md"
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "使用说明.txt"
+      - "LICENSE"
+      - "THIRD_PARTY_NOTICES.md"
+
+jobs:
+  backend-tests:
+    name: Backend Unit Tests (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install backend dependencies
+        working-directory: src/backend
+        run: |
+          python -m pip install --upgrade pip
+          # CI 使用宽松下界 requirements.txt 以兼容托管环境 Python 版本；
+          # 本机精确打包依赖见 src/backend/requirements.lock.txt。
+          python -m pip install -r requirements.txt
+
+      - name: Run backend unittest suite
+        working-directory: src/backend
+        shell: pwsh
+        run: |
+          $isolated = Join-Path $env:RUNNER_TEMP "dlr-ci-recorder"
+          New-Item -ItemType Directory -Path (Join-Path $isolated "config"), (Join-Path $isolated "downloads") -Force | Out-Null
+          Set-Content -LiteralPath (Join-Path $isolated "config\config.ini") -Encoding utf8 -Value "[录制设置]`n直播保存路径(不填则默认) = $(Join-Path $isolated 'downloads')"
+          Set-Content -LiteralPath (Join-Path $isolated "config\URL_config.ini") -Encoding utf8 -Value "# CI isolated recorder"
+          $env:DLR_RECORDER_DIR = $isolated
+          python -B -m unittest discover -s tests -v
+
+  frontend-tests:
+    name: Frontend Tests & Build (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: src/frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: src/frontend
+        run: npm ci
+
+      - name: Run frontend unit tests
+        working-directory: src/frontend
+        run: npm test
+
+      - name: Build frontend bundle
+        working-directory: src/frontend
+        run: npm run build
