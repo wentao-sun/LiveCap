@@ -26,7 +26,7 @@ def address(index):
 
 class DanmakuPreferencesTests(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.target = self.root / "v2.4.4" / "danmaku.json"
         self.urls = self.root / "URL_config.ini"
         self.urls.write_text(address(0) + "\n", encoding="utf-8")

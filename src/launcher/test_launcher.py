@@ -63,8 +63,9 @@ using System;
 using System.IO;
 class Probe {
     static void Main() {
-        File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "launched.txt"),
-                          Environment.CurrentDirectory);
+        string marker = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "launched.txt");
+        File.WriteAllText(marker + ".tmp", Environment.CurrentDirectory);
+        File.Move(marker + ".tmp", marker);
     }
 }
 """
@@ -124,7 +125,7 @@ def safe_cleanup(base: Path) -> None:
 def main() -> int:
     checks: dict[str, bool] = {}
     tmp_ctx = tempfile.TemporaryDirectory(prefix="lane5-launcher-")
-    base = Path(tmp_ctx.name)
+    base = Path(tmp_ctx.name).resolve()
     shared = base / "共享配置"
     download = base / "download"
     snapshot = base / "历史版本备份" / "共享配置最近"
@@ -182,12 +183,23 @@ def main() -> int:
             reserve.bind(("127.0.0.1", 0))
             test_port = reserve.getsockname()[1]
         env["DLR_PORT"] = str(test_port)
-        subprocess.run([str(launcher)], check=True, timeout=15, env=env, cwd=base)
-        deadline = time.monotonic() + 5
-        while not launched.exists():
-            assert time.monotonic() < deadline, "启动器未拉起假主程序"
-            time.sleep(0.05)
-        checks["launcher_selects_highest_version"] = launched.read_text(encoding="utf-8-sig") == str(v2)
+        def launch_and_wait():
+            launched.unlink(missing_ok=True)
+            subprocess.run([str(launcher)], check=True, timeout=15, env=env, cwd=base)
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                if launched.exists():
+                    # Windows 在进程退出前禁止以可写方式打开已映射的 EXE。
+                    # 只检查本次编译的探针能否打开，不写入或截断文件。
+                    try:
+                        with (v2 / "DouyinLiveRecorderWeb.exe").open("r+b"):
+                            return Path(launched.read_text(encoding="utf-8-sig")).samefile(v2)
+                    except PermissionError:
+                        pass
+                time.sleep(0.05)
+            raise AssertionError("启动器未拉起假主程序或探针未退出")
+
+        checks["launcher_selects_highest_version"] = launch_and_wait()
 
         # ---- 场景 2：v3.x 直接 config 布局；空保存路径填默认下载目录
         # 先清掉共享配置，使本场景的空配置进入后再补默认下载目录。
@@ -266,8 +278,8 @@ def main() -> int:
         with socket.socket() as active:
             active.bind(("127.0.0.1", test_port))
             active.listen(5)
-            subprocess.run([str(launcher)], check=True, timeout=15, env=env, cwd=base)
-        checks["active_service_keeps_recording_path"] = config_ini.read_bytes() == before
+            launched_ok = launch_and_wait()
+        checks["active_service_keeps_recording_path"] = launched_ok and config_ini.read_bytes() == before
 
         print("PASS launcher:", sum(checks.values()), "/", len(checks), "checks")
         failed = [name for name, ok in checks.items() if not ok]
