@@ -7,7 +7,7 @@ from pathlib import Path
 from app import settings
 from app.services import safe_io, url_config
 from app.services.danmaku import store
-from app.services.danmaku.client import extract_web_rid
+from app.services.danmaku.platforms import is_danmaku_supported
 from app.services.identity import room_key
 from app.services.log_bus import log_bus
 
@@ -59,7 +59,7 @@ def import_missing_preferences(sources, registered_urls):
     if config.get("room_preferences_imported") or not sources:
         return None
     registered = Counter(room_key(url) for url in registered_urls)
-    addresses = {room_key(url): url for url in registered_urls if extract_web_rid(url)}
+    addresses = {room_key(url): url for url in registered_urls if is_danmaku_supported(url)}
     occupied = {room_key(url) for url in config["rooms"]}
     imported = skipped = independent = 0
     old_rooms = {}

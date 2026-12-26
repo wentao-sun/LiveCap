@@ -20,7 +20,7 @@ def _marked_owner(root: Path, base: Path) -> int | None:
     if root.parent != base or not root.name.startswith(PREFIX):
         return None
     try:
-        file_scanner.checked_directory(root)
+        file_scanner.checked_local_directory(root)
         marker = file_scanner.checked_entry(root, root / OWNER_FILE)
         data = json.loads(marker.read_text(encoding="utf-8"))
         pid = data.get("pid")
@@ -107,7 +107,7 @@ def _remove_runtime(root: Path, base: Path) -> bool:
 
 def reap_stale_runtimes() -> None:
     try:
-        base = file_scanner.checked_directory(settings.BACKEND_DIR)
+        base = file_scanner.checked_local_directory(settings.BACKEND_DIR)
         candidates = {p: pid for p in base.glob(PREFIX + "*") if (pid := _marked_owner(p, base)) is not None}
     except OSError:
         return

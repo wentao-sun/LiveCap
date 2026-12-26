@@ -1,6 +1,7 @@
 """本地弹幕连接诊断，只写入可公开的结构化字段。"""
 
 import json
+import re
 import stat
 import threading
 from datetime import datetime
@@ -10,6 +11,7 @@ from app.services.log_bus import log_bus
 
 _MAX_BYTES = 1024 * 1024
 _LOCK = threading.Lock()
+_SAFE_ROOM_KEY_RE = re.compile(r"^(?:\d{1,20}|(?:bilibili|douyu|huya|twitch):[A-Za-z0-9_.-]{1,64})$")
 
 
 def _local_path(path):
@@ -54,7 +56,8 @@ def record_connection_outcome(web_rid: str, attempt: str, failed_attempt: str, o
 
 
 def _append(web_rid, details):
-    append_diagnostic("danmaku-errors", {"room": web_rid if web_rid.isascii() and web_rid.isdigit() else "", **details})
+    room = web_rid if isinstance(web_rid, str) and _SAFE_ROOM_KEY_RE.fullmatch(web_rid) else ""
+    append_diagnostic("danmaku-errors", {"room": room, **details})
 
 
 def append_diagnostic(name, details):

@@ -45,24 +45,33 @@ const compactTitle = computed(() => {
   return labels[stage] || '收尾状态待确认'
 })
 
-let timer
+let timer = null
+let requestSeq = 0
 async function load() {
-  if (!props.reportId || busy.value) return
+  if (!props.reportId) return
+  const seq = ++requestSeq
   busy.value = true
   try {
     fetched.value = await api.get('/api/recorder/stop-report', {
       params: props.reportId === 'latest' ? {} : { report_id: props.reportId },
       silent: true,
     })
+    if (seq !== requestSeq) return
     error.value = ''
   } catch (e) {
+    if (seq !== requestSeq) return
     error.value =
       e.response?.status === 404
         ? '收尾记录已过期；文件仍可在下方录像库查找。'
         : '收尾记录更新中断，以下信息仅供参考，请重试。'
   } finally {
-    busy.value = false
+    if (seq === requestSeq) busy.value = false
   }
+}
+function scheduleTimer() {
+  clearInterval(timer)
+  timer = null
+  if (props.reportId) timer = setInterval(load, 2000)
 }
 async function locate(file) {
   await api.post('/api/recorder/stop-report/locate', null, { params: { report_id: report.value.id, file_id: file.id } })
@@ -71,14 +80,20 @@ async function play(file) {
   await api.post('/api/recorder/stop-report/play', null, { params: { report_id: report.value.id, file_id: file.id } })
 }
 watch(() => props.reportId, () => {
+  requestSeq++
   fetched.value = null
   load()
+  scheduleTimer()
 })
 onMounted(() => {
   load()
-  timer = setInterval(load, 2000)
+  scheduleTimer()
 })
-onUnmounted(() => clearInterval(timer))
+onUnmounted(() => {
+  requestSeq++
+  clearInterval(timer)
+  timer = null
+})
 </script>
 
 <template>

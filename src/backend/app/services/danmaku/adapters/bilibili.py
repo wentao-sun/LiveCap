@@ -44,6 +44,19 @@ _COOKIE_UID_RE = re.compile(r"(?:^|;\s*)DedeUserID=(\d+)")
 _COOKIE_BUVID_RE = re.compile(r"(?:^|;\s*)buvid3=([^;\s]+)")
 
 
+def _merge_cookie(base: str, **kv: str) -> str:
+    """合并 Cookie 键值并去重，已存在的键不被空值覆盖。"""
+    jar: dict[str, str] = {}
+    for part in (base or "").split(";"):
+        if "=" in part:
+            key, value = part.split("=", 1)
+            jar[key.strip()] = value.strip()
+    for key, value in kv.items():
+        if value and key not in jar:
+            jar[key] = value
+    return "; ".join(f"{key}={value}" for key, value in jar.items())
+
+
 def extract_wbi_mixin_key(img_url: str, sub_url: str) -> str:
     """从 nav 接口的 img_url / sub_url 生成 32 位 WBI mixin_key。"""
     img_key = img_url.rsplit("/", 1)[-1].split(".")[0]
@@ -168,13 +181,14 @@ class BilibiliDanmakuClient(BaseDanmakuClient):
         if self._stop.is_set():
             return
 
-        # 2. 解析 Cookie 中的身份与 buvid3
+        # 2. 解析 Cookie 中的身份与 buvid3（去重合并，避免重复写入 buvid3）
         self._uid, self._buvid = self._parse_cookie_identity()
         if not self._buvid:
             spi = self._get_json("https://api.bilibili.com/x/frontend/finger/spi", headers)
             self._buvid = str((spi.get("data") or {}).get("b_3") or "")
-            if self._buvid and "Cookie" not in headers:
-                headers = {**headers, "Cookie": f"buvid3={self._buvid}"}
+            if self._buvid:
+                self.cookie = _merge_cookie(self.cookie, buvid3=self._buvid)
+                headers = {**headers, "Cookie": self.cookie}
 
         # 3. 带 WBI 签名请求弹幕服务器列表与认证 token
         params: dict[str, object] = {"id": self.room_id, "type": 0}
@@ -187,6 +201,8 @@ class BilibiliDanmakuClient(BaseDanmakuClient):
             headers, params=params, timeout=15, raise_error=True,
         ).get("data") or {}
         self._auth_token = str(dm_data.get("token") or "")
+        if not self._auth_token:
+            raise RoomIdMissing("未能获取 B站弹幕认证 token（登录态或访客 Cookie 可能已失效）")
         host_list = dm_data.get("host_list") or []
         if host_list and isinstance(host_list[0], dict) and host_list[0].get("host"):
             self._ws_url = f"wss://{host_list[0]['host']}:{host_list[0].get('wss_port') or 443}/sub"
@@ -238,6 +254,17 @@ class BilibiliDanmakuClient(BaseDanmakuClient):
                 continue
             if op == OP_AUTH_REPLY:
                 self._mark_transport_alive(ws)
+                try:
+                    auth_reply = json.loads(body.decode("utf-8"))
+                    if int(auth_reply.get("code", 0)) != 0:
+                        self._connection_error(
+                            "websocket_handshake",
+                            RuntimeError(f"B站弹幕认证失败 code={auth_reply.get('code')}"),
+                            ws=ws,
+                        )
+                        ws.close()
+                except (UnicodeDecodeError, json.JSONDecodeError, ValueError, TypeError):
+                    pass
                 continue
             if op != OP_MESSAGE:
                 continue

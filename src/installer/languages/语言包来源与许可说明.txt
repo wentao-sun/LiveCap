@@ -1,0 +1,25 @@
+# 简体中文语言包来源与许可说明
+
+本目录随附的 `ChineseSimplified.isl` 是 Inno Setup 6 的简体中文界面消息文件，
+仅用于编译 Windows 安装包，不随公开程序产物分发。
+
+## 来源记录
+
+- 上游仓库：`jrsoftware/issrc`（Inno Setup 官方源码仓库）
+- 文件路径：`Files/Languages/ChineseSimplified.isl`
+- 分支：`main`
+- 上游 Git blob SHA-1：`d0d44258f51aa3127fc0d1167a7c8be328a9bdcf`
+- 本地副本 SHA-256：`E0B0B350E2245F3C5E65586DFE43D574F6E7F06F2261149ABA284954B3FC9A8D`
+- 文件大小：21516 字节
+- 译文维护者：Zhenghan Yang (Kira)（见 .isl 文件头注释）
+  - 译文仓库：https://github.com/kira-96/Inno-Setup-Chinese-Simplified-Translation
+- 获取渠道：先经 GitHub API 核对元数据，再通过 jsDelivr 镜像下载；
+  原始 URL：`https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/ChineseSimplified.isl`
+
+## 许可
+
+- 该译文文件与 Inno Setup 本体一样，按 **Inno Setup License**（免费软件、宽松许可）使用：
+  - 上游许可证文本：`jrsoftware/issrc` 仓库根目录 `license.txt`
+  - 在线说明：https://www.jrsoftware.org/is/license.php
+- 本项目仅将该语言包用于编译安装向导界面，未修改译文内容；重新获取或更换语言包时，
+  请在本文件中同步更新上游提交标识与本地 SHA-256。

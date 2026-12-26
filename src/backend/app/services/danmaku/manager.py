@@ -143,7 +143,7 @@ class DanmakuManager:
             level="success",
             source="danmaku",
             kind="danmaku_status",
-            data={"web_rid": web_rid, "platform": target.platform, "types": wanted},
+            data={"web_rid": web_rid, "platform": target.platform, "alias": alias, "types": wanted},
         )
         return {"ok": True, "web_rid": web_rid, "platform": target.platform}
 
@@ -220,6 +220,36 @@ class DanmakuManager:
                 source="danmaku",
                 kind="danmaku_status",
             )
+
+    @_serialized_operation
+    def stop_all_persistent(self, reason: str = "手动停止全部") -> dict:
+        """持久化关闭全部弹幕房间选项，再停止所有会话。
+
+        对“跟随录制但由默认配置隐式启用”的房间也写入明确的关闭覆盖，
+        确保后续 reconcile_follow() 不会把它们拉回。
+        """
+        from app import settings
+        from app.services import url_config
+        from app.services.identity import room_key
+
+        config = store.require_config()
+        rooms = config["rooms"]
+        for options in rooms.values():
+            options["enabled"] = False
+        try:
+            registered = [r for r in url_config.load(settings.URL_CONFIG_INI) if r.url and not r.is_comment]
+        except OSError:
+            registered = []
+        existing_keys = {room_key(address) for address in rooms}
+        for room in registered:
+            if room_key(room.url) not in existing_keys:
+                rooms[room.url] = {"enabled": False, "mode": "follow", "types": list(store.DEFAULT_TYPES)}
+        store.save_config(config)
+
+        with self._lock:
+            stopped = len(self.sessions)
+        self.stop_all(reason)
+        return {"ok": True, "stopped": stopped}
 
     @_serialized_operation
     def _attempt_room(self, url, alias, action, *args, **kwargs):
@@ -418,6 +448,7 @@ class DanmakuManager:
     def _recorder_states(self, rooms):
         from app.services.identity import room_key
         from app.services.process_manager import process_manager
+        from app.services.recording_activity import recording_activity
         from app.services.room_states import match_recorder_rooms
 
         if not process_manager.is_running():
@@ -425,8 +456,18 @@ class DanmakuManager:
         with self._lock:
             captures = {room_key(session.url): {"nickname": session.client.nickname, "alias": session.alias}
                         for session in self.sessions.values()}
-        states, _ = match_recorder_rooms(rooms, process_manager.parser.room_snapshot(), captures,
-                                         process_manager.runtime_room_aliases())
+        states, owners = match_recorder_rooms(rooms, process_manager.room_snapshot(), captures,
+                                              process_manager.runtime_room_aliases())
+        try:
+            sampled = recording_activity.sample(process_manager._start_time, True)
+        except OSError:
+            sampled = ()
+        for item in sampled:
+            if not item.get("writing"):
+                continue
+            candidates = owners.get(item["alias_key"], ())
+            if len(candidates) == 1:
+                states.setdefault(next(iter(candidates)), {})["writing"] = True
         return states
 
     def _can_capture_live(self, url, states):
@@ -446,8 +487,13 @@ class DanmakuManager:
             session = self.sessions.get(self._session_key(url))
         if session and session.mode == "follow" and not session._closed:
             return True
-        return (current_round and not state.get("probe_failures") and time.time() - confirmed <= 300
-                and state.get("status") in ("recording", "live"))
+        live_recent = (
+            current_round
+            and not state.get("probe_failures")
+            and time.time() - confirmed <= 300
+            and state.get("status") in ("recording", "live")
+        )
+        return live_recent or bool(state.get("writing"))
 
     def platform_offline_at(self, url):
         from app.services.identity import room_key
@@ -534,13 +580,18 @@ class DanmakuManager:
         if self.sessions.get(session.web_rid) is not session:
             return
         status["url"] = session.url
-        if status.get('state') == 'offline':
+        from app.services.identity import room_key
+        key = room_key(session.url)
+        previous_state = self._last_status.get(session.web_rid, {}).get("state")
+        state = status.get("state")
+        if state == "offline" and previous_state != "offline":
             from app.services.recording_sessions import end
             from app.services.file_scanner import get_save_root
-            from app.services.identity import room_key
-            key = room_key(session.url)
             self._platform_offline_at[key] = time.time()
             end(get_save_root(), key)
+        elif state in ("live", "waiting", "connected"):
+            # 恢复开播/待命时清除离线时间戳，避免本轮回合被 _can_capture_live 误判。
+            self._platform_offline_at.pop(key, None)
         previous = self._last_status.get(session.web_rid, {})
         changed = (
             status.get("state") != previous.get("state")
@@ -563,7 +614,7 @@ class DanmakuManager:
                 level=level,
                 source="danmaku",
                 kind="danmaku_status",
-                data={"web_rid": session.web_rid, "url": session.url,
+                data={"web_rid": session.web_rid, "url": session.url, "alias": getattr(session, "alias", ""),
                       "state": status["state"]},
             )
 
@@ -578,6 +629,7 @@ class DanmakuManager:
             data={
                 "web_rid": session.web_rid,
                 "url": session.url,
+                "alias": getattr(session, "alias", ""),
                 "nickname": session.client.nickname,
                 **event,
             },

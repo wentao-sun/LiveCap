@@ -57,12 +57,14 @@
 
 ## 下载与安装
 
-前往 **[Releases](https://github.com/wentao-sun/LiveCap/releases)** 页面下载最新版（Windows 10 / 11 x64）：
+新建房间默认待命。勾选「添加后立即开始监测录制」可立即监测，或在启动台点击「全部开始」启动可操作的待命房间。高级配置隐藏已保存的凭据，留空保留原值，清除时请显式勾选对应选项。
+
+前往 **[Releases](https://github.com/wentao-sun/LiveCap/releases/tag/v0.1.0)** 页面下载最新版（Windows 10 / 11 x64）：
 
 | 分发形态 | 文件名 | 适用人群 |
 | --- | --- | --- |
-| **标准安装包（推荐）** | `LiveCap-Danmaku-Setup-v0.1.0.exe` | 常规桌面使用：带图形安装向导、桌面与开始菜单「影幕录播」快捷方式、覆盖升级保留已有配置与标准卸载，无需管理员权限 |
-| **绿色免安装版** | `LiveCap-Danmaku-Portable-v0.1.0.zip` | 便携使用：解压至任意非系统盘目录，直接运行 `DouyinLiveRecorderWeb.exe` |
+| **标准安装包（推荐）** | [`LiveCap-Danmaku-Setup-v0.1.0.exe`](https://github.com/wentao-sun/LiveCap/releases/download/v0.1.0/LiveCap-Danmaku-Setup-v0.1.0.exe) | 常规桌面使用：带图形安装向导、桌面与开始菜单「影幕录播」快捷方式、覆盖升级保留已有配置与标准卸载，无需管理员权限 |
+| **绿色免安装版** | [`LiveCap-Danmaku-Portable-v0.1.0.zip`](https://github.com/wentao-sun/LiveCap/releases/download/v0.1.0/LiveCap-Danmaku-Portable-v0.1.0.zip) | 便携使用：完整解压到新的可写目录，直接运行 `DouyinLiveRecorderWeb.exe` |
 
 > 发布页随附同名 `.sha256` 校验文件，安装或解压前可核验文件完整性。
 

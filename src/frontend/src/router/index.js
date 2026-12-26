@@ -68,7 +68,7 @@ const router = createRouter({
 })
 
 router.afterEach((to) => {
-  document.title = `${to.meta.title || '启动台'} - 直播录制管理`
+  document.title = `${to.meta.title || '启动台'} - 影幕录播`
 })
 
 export default router

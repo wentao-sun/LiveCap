@@ -185,8 +185,10 @@ class ReceiptTests(FilesCase):
               patch.object(recorder, "request_stop") as request_stop,
               patch("app.services.automation.automation.blocks_start", return_value=False),
               patch("app.services.automation.automation.snapshot", return_value={"plans": []})):
-            a_report = routes_rooms.control_rooms(routes_rooms.ControlIn(urls=[a], action="stop"))["stop_report"]
-            b_report = routes_rooms.control_rooms(routes_rooms.ControlIn(urls=[b], action="stop"))["stop_report"]
+            stop_revision = url_config.revision(url_config.load(settings.URL_CONFIG_INI))
+            a_report = routes_rooms.control_rooms(routes_rooms.ControlIn(urls=[a], action="stop", expected_revision=stop_revision))["stop_report"]
+            stop_revision = url_config.revision(url_config.load(settings.URL_CONFIG_INI))
+            b_report = routes_rooms.control_rooms(routes_rooms.ControlIn(urls=[b], action="stop", expected_revision=stop_revision))["stop_report"]
         request_stop.assert_called_once()
         self.assertEqual(a_report["capture_pending"], 1)
         self.assertEqual(b_report["capture_pending"], 0)

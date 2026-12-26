@@ -81,18 +81,20 @@ class SessionTests(TestCase):
 
 class FrontendBoundaryTests(FilesCase):
     def test_invalid_ini_fields_and_existing_duplicate_keys_fail_before_backup(self):
-        from app.api.routes_config import update_config
+        from app.api.routes_config import update_config, get_config
         before = self.config.read_bytes()
+        revision = get_config()["revision"]
         with self.assertRaises(HTTPException):
-            update_config({"changes": {"录制设置": {"测试字段": "第一行\n第二行"}}})
+            update_config({"changes": {"录制设置": {"测试字段": "第一行\n第二行"}}, "expected_revision": revision})
         self.assertEqual(self.config.read_bytes(), before)
         self.assertFalse(self.backups.exists())
-        self.assertTrue(update_config({"changes": {"测试": {"值": "中文，a=b"}}})["ok"])
+        self.assertTrue(update_config({"changes": {"测试": {"值": "中文，a=b"}}, "expected_revision": revision})["ok"])
         self.assertIn("值 = 中文，a=b", self.config.read_text(encoding="utf-8"))
         self.config.write_text("[测试]\nkey = one\nKEY = two\n", encoding="utf-8")
         before = self.config.read_bytes()
+        revision = get_config()["revision"]
         with self.assertRaises(HTTPException):
-            update_config({"changes": {"测试": {"key": "修改"}}})
+            update_config({"changes": {"测试": {"key": "修改"}}, "expected_revision": revision})
         self.assertEqual(self.config.read_bytes(), before)
 
     def test_multiline_room_is_rejected_before_backup(self):
@@ -156,26 +158,28 @@ class FrontendBoundaryTests(FilesCase):
             section = get_config()["sections"][0]
             self.assertEqual(section["values"][key], str(shared))
             self.assertEqual(file_scanner.get_save_root(), shared)
+            revision = get_config()["revision"]
 
             # 相对路径必须拒绝
             with self.assertRaises(HTTPException) as bad_rel:
-                update_config({"changes": {"录制设置": {key: "relative-folder"}}})
+                update_config({"changes": {"录制设置": {key: "relative-folder"}}, "expected_revision": revision})
             self.assertEqual(bad_rel.exception.status_code, 422)
 
             # 录制运行中禁止修改保存位置
             with patch.object(process_manager, "is_running", return_value=True):
                 with self.assertRaises(HTTPException) as busy:
-                    update_config({"changes": {"录制设置": {key: str(custom)}}})
+                    update_config({"changes": {"录制设置": {key: str(custom)}}, "expected_revision": revision})
                 self.assertEqual(busy.exception.status_code, 409)
 
             # 停止状态下允许切换至合法绝对路径并立即生效
-            res = update_config({"changes": {"录制设置": {key: str(custom)}}})
+            res = update_config({"changes": {"录制设置": {key: str(custom)}}, "expected_revision": revision})
             self.assertTrue(res["ok"])
             self.assertEqual(res["save_root"], str(custom))
             self.assertEqual(file_scanner.get_save_root(), custom)
             self.assertIn(str(custom), self.config.read_text(encoding="utf-8"))
 
             # 传空字符串可恢复为默认共享目录
-            reset = update_config({"changes": {"录制设置": {key: ""}}})
+            revision = get_config()["revision"]
+            reset = update_config({"changes": {"录制设置": {key: ""}}, "expected_revision": revision})
             self.assertTrue(reset["ok"])
             self.assertEqual(file_scanner.get_save_root(), shared)

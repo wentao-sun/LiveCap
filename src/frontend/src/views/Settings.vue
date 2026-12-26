@@ -111,6 +111,7 @@ const location = ref(null)
 const locationError = ref(false)
 const storageSection = ref(null)
 const configKey = ref(0)
+const configRevision = ref('')
 
 const isRunning = computed(() => Boolean(recorder.state.status.running))
 const canPickDirectory = Boolean(window.pywebview?.api?.pick_directory)
@@ -134,6 +135,7 @@ async function loadLocation() {
 async function loadQuickConfig() {
   try {
     const res = await api.get('/api/config', { silent: true })
+    configRevision.value = res.revision || ''
     const rec = (res.sections || []).find((s) => s.name === '录制设置')?.values || {}
     quickRec.savePath = rec[SAVE_PATH_KEY] || location.value?.root || ''
     quickRec.quality = rec[QUALITY_KEY] || '原画'
@@ -162,6 +164,7 @@ function resetDefaultPath() {
 async function saveQuickRecording() {
   savingQuick.value = true
   try {
+    if (!configRevision.value) await loadQuickConfig()
     const changes = {
       录制设置: {
         [QUALITY_KEY]: quickRec.quality,
@@ -174,7 +177,15 @@ async function saveQuickRecording() {
     if (!isRunning.value || targetPath === (location.value?.root || '')) {
       changes['录制设置'][SAVE_PATH_KEY] = targetPath
     }
-    await api.put('/api/config', { changes })
+    try {
+      await api.put('/api/config', { changes, expected_revision: configRevision.value })
+    } catch (error) {
+      if (error.response?.status === 409) {
+        ElMessage.warning('配置已被其他窗口修改，请刷新后重试')
+        await Promise.all([loadLocation(), loadQuickConfig()])
+      }
+      throw error
+    }
     await Promise.all([loadLocation(), loadQuickConfig()])
     configKey.value += 1
     ElMessage.success('下载位置与常用录制设置已保存')
@@ -308,6 +319,16 @@ const exportingDiagnostics = ref(false)
 const advancedCollapse = ref([])
 const cookieDialogOpen = ref(false)
 const danmakuConfig = ref({ cookie_set: false, cookie_has_session: false, cookie_length: 0 })
+const anyCookieSet = computed(() => {
+  const map = danmakuConfig.value?.cookies
+  if (map) return Object.values(map).some((item) => item?.cookie_set)
+  return Boolean(danmakuConfig.value?.cookie_set)
+})
+
+function onConfigSaved() {
+  configKey.value += 1
+  loadQuickConfig()
+}
 
 async function loadDanmakuConfig() {
   try {
@@ -593,7 +614,7 @@ onMounted(async () => {
           <div class="tool-buttons">
             <el-button type="primary" plain :loading="exportingDiagnostics" @click="exportDiagnostics">导出脱敏诊断包</el-button>
             <el-button @click="cookieDialogOpen = true">
-              {{ danmakuConfig.cookie_set ? '礼物登录 Cookie（已设）' : '设置礼物登录 Cookie' }}
+              {{ anyCookieSet ? '礼物登录 Cookie（已设）' : '设置礼物登录 Cookie' }}
             </el-button>
             <el-button v-if="canAuthorizeBrowser" @click="authorizeBrowser">授权默认浏览器访问</el-button>
           </div>
@@ -602,7 +623,7 @@ onMounted(async () => {
           </p>
           <el-collapse v-model="advancedCollapse" style="margin-top: 16px">
             <el-collapse-item title="全部录制器与代理/Cookie 参数（config.ini）" name="config">
-              <ConfigEditor :key="configKey" />
+              <ConfigEditor :key="configKey" @saved="onConfigSaved" />
             </el-collapse-item>
           </el-collapse>
         </el-card>

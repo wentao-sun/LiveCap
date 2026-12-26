@@ -9,7 +9,9 @@ Copyright (c) 2023-2025 by Hmily, All Rights Reserved.
 Function: Get live stream data.
 """
 
+import asyncio
 import hashlib
+import os
 import random
 import subprocess
 import time
@@ -96,7 +98,7 @@ async def get_douyin_app_stream_data(url: str, proxy_addr: OptionalStr = None, c
     try:
         web_rid = url.split('?')[0].split('live.douyin.com/')
         if len(web_rid) > 1:
-            web_rid = web_rid[1]
+            web_rid = web_rid[1].strip('/')
             params = {
                 "aid": "6383",
                 "app_name": "douyin_web",
@@ -172,7 +174,7 @@ async def get_douyin_web_stream_data(url: str, proxy_addr: OptionalStr = None, c
         headers['cookie'] = cookies
 
     try:
-        web_rid = url.split('?')[0].split('live.douyin.com/')[-1]
+        web_rid = url.split('?')[0].split('live.douyin.com/')[-1].strip('/')
         params = {
             "aid": "6383",
             "app_name": "douyin_web",
@@ -555,11 +557,14 @@ async def get_douyu_info_data(url: str, proxy_addr: OptionalStr = None, cookies:
     if cookies:
         headers['Cookie'] = cookies
 
-    match_rid = re.search('rid=(.*?)(?=&|$)', url)
-    if match_rid:
-        rid = match_rid.group(1)
+    query_rid = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get("rid")
+    if query_rid and re.fullmatch(r"\d+", query_rid[0] or ""):
+        rid = query_rid[0]
     else:
-        rid = re.search('douyu.com/(.*?)(?=\\?|$)', url).group(1)
+        path_match = re.search(r"douyu\.com/(.*?)(?=\?|$)", url)
+        rid = path_match.group(1).strip('/') if path_match else ""
+        if not rid:
+            return {"anchor_name": "", "is_live": False, "error": "无法解析斗鱼房间号"}
         html_str = await async_req(url=f'https://m.douyu.com/{rid}', proxy_addr=proxy_addr, headers=headers)
         json_str = re.findall('<script id="vike_pageContext" type="application/json">(.*?)</script>', html_str)[0]
         json_data = json.loads(json_str)
@@ -1610,19 +1615,17 @@ async def get_looklive_stream_url(url: str, proxy_addr: OptionalStr = None, cook
     anchor_name = json_data['data']['anchor']['nickName']
     live_status = json_data['data']['liveStatus']
     result = {"anchor_name": anchor_name, "is_live": False}
-    if live_status == 1:
+    room_info = json_data['data']['roomInfo']
+    play_url_list = room_info.get('liveUrl') or {}
+    if live_status == 1 and room_info.get('liveType') != 1 and play_url_list:
         result["is_live"] = True
-        if json_data['data']['roomInfo']['liveType'] == 1:
-            print("Look live currently only supports audio live streaming, not video live streaming!")
-        else:
-            play_url_list = json_data['data']['roomInfo']['liveUrl']
-            live_title = json_data['data']['roomInfo']['title']
-            result |= {
-                "title": live_title,
-                "flv_url": play_url_list['httpPullUrl'],
-                "m3u8_url": play_url_list['hlsPullUrl'],
-                "record_url": play_url_list['hlsPullUrl'],
-            }
+        live_title = room_info['title']
+        result |= {
+            "title": live_title,
+            "flv_url": play_url_list['httpPullUrl'],
+            "m3u8_url": play_url_list['hlsPullUrl'],
+            "record_url": play_url_list['hlsPullUrl'],
+        }
     return result
 
 
@@ -1890,7 +1893,7 @@ async def get_twitcasting_stream_url(
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:124.0) Gecko/20100101 Firefox/124.0',
     }
 
-    anchor_id = url.split('/')[3]
+    anchor_id = url.split('/')[3].strip('/')
     if cookies:
         headers['Cookie'] = cookies
 
@@ -3215,7 +3218,7 @@ async def get_migu_stream_url(url: str, proxy_addr: OptionalStr = None, cookies:
     if cookies:
         headers['Cookie'] = cookies
 
-    web_id = url.split('?')[0].rsplit('/')[-1]
+    web_id = url.split('?')[0].rsplit('/')[-1].strip('/')
     api = f'https://vms-sc.miguvideo.com/vms-match/v6/staticcache/basic/basic-data/{web_id}/miguvideo'
     json_str = await async_req(api, proxy_addr=proxy_addr, headers=headers)
     json_data = json.loads(json_str)
@@ -3250,16 +3253,23 @@ async def get_migu_stream_url(url: str, proxy_addr: OptionalStr = None, cookies:
         source_url = json_data['body']['urlInfo']['url']
 
         async def _get_dd_calcu(url):
-            try:
+            creationflags = 0x08000000 if os.name == "nt" else 0
+
+            def _run_node():
                 result = subprocess.run(
                     ["node", f"{JS_SCRIPT_PATH}/migu.js", url],
                     capture_output=True,
                     text=True,
-                    check=True
+                    check=True,
+                    timeout=20,
+                    creationflags=creationflags,
                 )
                 return result.stdout.strip()
-            except execjs.ProgramError:
-                raise execjs.ProgramError('Failed to execute JS code. Please check if the Node.js environment')
+
+            try:
+                return await asyncio.to_thread(_run_node)
+            except subprocess.CalledProcessError as exc:
+                raise execjs.ProgramError('Failed to execute JS code. Please check if the Node.js environment') from exc
 
         ddCalcu = await _get_dd_calcu(source_url)
         real_source_url = f'{source_url}&ddCalcu={ddCalcu}&sv=10010'

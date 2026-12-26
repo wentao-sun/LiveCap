@@ -31,7 +31,7 @@ def _paths(root, staging):
 
 
 def _journal_stat(path):
-    file_scanner.checked_directory(path.parent)
+    file_scanner.checked_local_directory(path.parent)
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode) or file_scanner.is_reparse(info):
         raise file_scanner.UnsafeRecordingPath('归档日志不是普通文件')
@@ -40,7 +40,7 @@ def _journal_stat(path):
 
 def append(path, entry, phase):
     with safe_io.file_lock(path):
-        file_scanner.checked_directory(path.parent)
+        file_scanner.checked_local_directory(path.parent)
         try:
             _journal_stat(path)
         except FileNotFoundError:

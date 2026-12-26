@@ -82,13 +82,16 @@ class UsabilityTests(FilesCase):
         previous = b"https://example.invalid/daily\n#https://example.invalid/current\n"
         self.urls.write_bytes(previous)
         selected = "https://example.invalid/current"
+        revision = process_manager.session_revision(url_config.load(self.urls))
         with (patch.object(process_manager, "session_rooms", None),
               patch.object(process_manager, "is_running", return_value=False),
               patch("app.services.automation.automation.snapshot", return_value={"plans": []}),
               patch("app.api.routes_process.start_recorder", side_effect=HTTPException(500, "fixture"))):
             with self.assertRaises(HTTPException):
-                control_rooms(ControlIn(urls=[selected], action="start", scope="session"))
-            self.assertEqual(self.urls.read_bytes(), previous)
+                control_rooms(ControlIn(urls=[selected], action="start", scope="session", expected_revision=revision))
+            # 新约定：session 启动在写盘阶段已把选中房间持久化为启用；会话回滚但保存配置保留。
+            saved = {room.url: room.enabled for room in url_config.load(self.urls)}
+            self.assertTrue(saved[selected])
             self.assertIsNone(process_manager.session_rooms)
 
     def test_scheduled_cold_start_limits_scope_and_warm_start_keeps_manual(self):
@@ -232,8 +235,9 @@ class UsabilityTests(FilesCase):
         from app.api.routes_rooms import control_rooms, ControlIn
         with self.urls.open('a', encoding='utf-8') as handle:
             handle.write('https://live.douyin.com/789012,主播: 其他房间\n')
+        revision = url_config.revision(url_config.load(self.urls))
         with patch('app.api.routes_process.start_recorder', return_value={'ok': True}), patch('app.services.process_manager.process_manager.is_running', return_value=False), patch('app.services.automation.automation.blocks_start', return_value=False), patch('app.services.automation.automation.snapshot', return_value={'plans': []}):
-            control_rooms(ControlIn(urls=['https://live.douyin.com/123456'], action='start'))
+            control_rooms(ControlIn(urls=['https://live.douyin.com/123456'], action='start', expected_revision=revision))
         rows = url_config.load(self.urls)
         self.assertTrue(rows[0].enabled)
         self.assertFalse(rows[1].enabled)
@@ -245,11 +249,12 @@ class UsabilityTests(FilesCase):
         with self.urls.open('a', encoding='utf-8') as handle:
             handle.write('#' + manual + '\n')
         plans = {'plans': [{'enabled': True, 'urls': [controlled]}]}
+        revision = url_config.revision(url_config.load(self.urls))
         with (patch('app.api.routes_process.start_recorder', return_value={'ok': True}),
               patch('app.services.process_manager.process_manager.is_running', return_value=False),
               patch('app.services.automation.automation.blocks_start', return_value=False),
               patch('app.services.automation.automation.snapshot', return_value=plans)):
-            control_rooms(ControlIn(urls=[manual], action='start'))
+            control_rooms(ControlIn(urls=[manual], action='start', expected_revision=revision))
         self.assertTrue(all(room.enabled for room in url_config.load(self.urls)))
 
     def test_stale_room_line_cannot_edit_delete_or_toggle_a_different_room(self):

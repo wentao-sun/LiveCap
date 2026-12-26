@@ -4,6 +4,7 @@ import api from '../api'
 import { confirmStopAll } from './confirmStopAll'
 import { useRecorder } from './useRecorder'
 import { recordingLabels } from '../state/roomStatus'
+import { rowLabel } from '../state/workflows.mjs'
 
 // 共享的直播间启停与并发状态控制，供「启动台」与「直播间」复用，避免两处逻辑分叉
 export function useRoomActions() {
@@ -13,9 +14,8 @@ export function useRoomActions() {
   const pendingUrls = ref(new Set())
   const globalBusy = ref(false)
 
-  const serviceLocked = computed(
-    () => globalBusy.value || recorder.isStale() || !!recorder.state.pending || !!recorder.state.status.operation
-  )
+  const unavailable = () => recorder.isStale() || !!recorder.state.pending || !!recorder.state.status.operation
+  const serviceLocked = computed(() => globalBusy.value || unavailable())
   const noStopTasks = computed(
     () => !recorder.isStale() && recorder.state.status.stop_impact?.has_tasks === false
   )
@@ -34,6 +34,9 @@ export function useRoomActions() {
   }
 
   function isRowActive(row) {
+    // 新快照由后端给出 monitoring_active（引擎确有存活且未停止的 worker）；
+    // 旧快照没有该字段时回退到 enabled + 服务运行的旧判断。
+    if (typeof row?.monitoring_active === 'boolean') return row.monitoring_active
     return Boolean(row?.enabled && recorder.state.status.running)
   }
 
@@ -73,18 +76,23 @@ export function useRoomActions() {
   }
 
   async function controlRooms(rows, action, bulk = false, visibleUrlSet = null) {
+    if (globalBusy.value) return false
+    return submitRooms(rows, action, bulk, visibleUrlSet)
+  }
+
+  async function submitRooms(rows, action, bulk = false, visibleUrlSet = null) {
     if (!rows.length) {
       ElMessage.info('请先选择直播间')
       return false
     }
     const urls = rows.map((r) => r.url)
-    if (serviceLocked.value || urls.some((u) => isRowBusy(u))) return false
+    if (unavailable() || urls.some((u) => isRowBusy(u))) return false
     setPending(urls, true)
     try {
       await recorder.refresh()
       const choose = () => urls.map((url) => rooms.value.find((r) => r.url === url))
       const valid = () =>
-        choose().every(
+        !unavailable() && choose().every(
           (r) =>
             r &&
             (!bulk || !visibleUrlSet || visibleUrlSet.has(r.url)) &&
@@ -101,7 +109,7 @@ export function useRoomActions() {
       if (bulk && action === 'stop') {
         try {
           await ElMessageBox.confirm(
-            `将停止以下 ${urls.length} 个房间的录制监测和跟随弹幕：\n${choose().map((r) => r.display_name).join('、')}`,
+            `将停止以下 ${urls.length} 个房间的录制监测和跟随弹幕：\n${choose().map((r) => rowLabel(r)).join('、')}`,
             '确认批量停止',
             { type: 'warning', customClass: 'stop-scope-confirm', confirmButtonText: `停止这 ${urls.length} 个房间` }
           )
@@ -115,34 +123,22 @@ export function useRoomActions() {
         }
       }
 
-      const wasRunning = recorder.state.status.running
       if (action === 'stop') rows.forEach((r) => (stopStates.value[r.url] = 'requested'))
 
       let result
       try {
-        if (action === 'start' && !wasRunning) {
-          for (const row of choose()) {
-            if (row && !row.saved_enabled) {
-              await api.put(
-                `/api/rooms/${row.line_no}`,
-                { enabled: true },
-                { params: { expected_url: row.url }, silent: true }
-              )
-            }
-          }
-          await recorder.refresh()
-          result = await api.post(
-            '/api/rooms/control',
-            { urls, action: 'start', expected_revision: recorder.state.status.session_revision, scope: 'session' },
-            { timeout: 100000 }
-          )
-        } else {
-          result = await api.post(
-            '/api/rooms/control',
-            { urls, action, expected_revision: recorder.state.status.rooms_revision, scope: 'saved' },
-            { timeout: 100000 }
-          )
-        }
+        // start 走 session 作用域（后端在写盘阶段统一落 enabled，前端不再逐房 PUT）；
+        // stop 走 saved 作用域。两个作用域都必须带匹配的 expected_revision。
+        const scope = action === 'start' ? 'session' : 'saved'
+        const expectedRevision =
+          action === 'start'
+            ? recorder.state.status.session_revision
+            : recorder.state.status.rooms_revision
+        result = await api.post(
+          '/api/rooms/control',
+          { urls, action, expected_revision: expectedRevision, scope },
+          { timeout: 100000 }
+        )
         if (action === 'stop') rows.forEach((r) => (stopStates.value[r.url] = 'stopping'))
       } catch (error) {
         rows.forEach((r) => delete stopStates.value[r.url])
@@ -152,7 +148,7 @@ export function useRoomActions() {
 
       if (action === 'start') {
         const names = (result.monitoring ?? urls).map(
-          (url) => rooms.value.find((row) => row.url === url)?.display_name || url
+          (url) => rowLabel(rooms.value.find((row) => row.url === url)) || url
         )
         ElMessage.success(`已开始监测：${names.join('、')}`)
       } else if (result.recorder_stop_error) {
@@ -172,20 +168,12 @@ export function useRoomActions() {
     globalBusy.value = true
     try {
       await recorder.refresh()
-      const operable = rooms.value.filter((r) => !r.plans?.length && !r.plan_release_pending && !isRowActive(r))
+      const operable = rooms.value.filter((r) => !r.plans?.length && !r.plan_release_pending && r.status !== 'stopping' && !isRowActive(r))
       if (!operable.length) return ElMessage.info('所有可操作房间均已在监测中')
-      if (!recorder.state.status.running) {
-        const hasSaved = operable.some((r) => r.saved_enabled)
-        if (!hasSaved) {
-          for (const r of operable) {
-            await api.put(`/api/rooms/${r.line_no}`, { enabled: true }, { params: { expected_url: r.url }, silent: true })
-          }
-        }
-        await recorder.start()
-        ElMessage.success('已启动全部录制监测')
-      } else {
-        await controlRooms(operable, 'start', false)
-      }
+      // 非运行态/运行态统一走 controlRooms（session 作用域，后端负责落盘与引擎同步），
+      // 前端不再逐房 PUT enabled。
+      const ok = await submitRooms(operable, 'start', false)
+      if (ok) ElMessage.success('已启动全部录制监测')
       await reload()
     } finally {
       globalBusy.value = false
@@ -227,7 +215,7 @@ export function useRoomActions() {
       return false
     }
     try {
-      await ElMessageBox.confirm(`删除「${row.display_name}」？已录制的视频和弹幕文件会保留。`, '删除直播间', {
+      await ElMessageBox.confirm(`删除「${rowLabel(row)}」？已录制的视频和弹幕文件会保留。`, '删除直播间', {
         type: 'warning',
       })
     } catch {

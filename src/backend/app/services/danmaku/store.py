@@ -15,6 +15,7 @@ import stat
 from pathlib import Path
 
 from app import settings
+from app.recorder_core.platforms import safe_path_component
 from app.services import safe_io
 from app.services.identity import room_key
 from app.services.log_bus import log_bus
@@ -307,7 +308,7 @@ def danmaku_root() -> Path:
 
 
 def room_dir(name: str) -> Path:
-    safe = "".join(ch for ch in (name or "未知主播") if ch not in '\\/:*?"<>|').strip() or "未知主播"
+    safe = safe_path_component(name) if name and name.strip() else "未知主播"
     return danmaku_root() / safe
 
 

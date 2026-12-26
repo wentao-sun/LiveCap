@@ -96,5 +96,13 @@ class ReleaseToolTests(unittest.TestCase):
             self.assertTrue((dest / "config/config.ini").is_file())
 
 
+    def test_gpl_license_resource_present_and_mapped(self):
+        repo_root = Path(__file__).resolve().parents[3]
+        gpl = repo_root / "src/resources/licenses/GPL-3.0.txt"
+        self.assertTrue(gpl.is_file())
+        self.assertGreater(gpl.stat().st_size, 10_000)
+        source = Path(_RELEASE_PATH).read_text(encoding="utf-8")
+        self.assertIn("ffmpeg/LICENSE-GPL-3.0.txt", source)
+
 if __name__ == "__main__":
     unittest.main()

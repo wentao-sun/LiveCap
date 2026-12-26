@@ -144,6 +144,9 @@ class DanmakuClient(BaseDanmakuClient):
 
     def _reset_attempt_state(self) -> None:
         self._signed_wss = ""
+        # 每次游客重连都重新取得访客凭证，避免反复使用已失效的缓存。
+        if not self.cookie and self.session.cookies.get("ttwid"):
+            self.session.cookies.clear()
 
     def _cookie_header(self) -> str:
         """wss 握手用的 Cookie：优先用用户提供的登录态，否则仅带 ttwid。"""
@@ -158,6 +161,12 @@ class DanmakuClient(BaseDanmakuClient):
         response = self.session.get(LIVE_HOST, timeout=20)
         response.raise_for_status()
         ttwid = response.cookies.get("ttwid") or self.session.cookies.get("ttwid")
+        if not ttwid:
+            # 游客握手未拿到 ttwid：清空本会话 Cookie 后重取一次。
+            self.session.cookies.clear()
+            response = self.session.get(LIVE_HOST, timeout=20)
+            response.raise_for_status()
+            ttwid = response.cookies.get("ttwid") or self.session.cookies.get("ttwid")
         if not ttwid:
             raise SessionCookieMissing("未能获取 ttwid（抖音首页 Cookie 为空）")
         return ttwid

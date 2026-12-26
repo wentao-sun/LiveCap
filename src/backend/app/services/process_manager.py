@@ -91,7 +91,7 @@ class ProcessManager:
                 if not self.is_running():
                     self._remember_exit()
 
-    def _combined_room_snapshot(self) -> list[dict]:
+    def room_snapshot(self) -> list[dict]:
         """合并内置引擎一手状态与兼容 parser 状态。"""
         merged: list[dict] = []
         if isinstance(self._proc, IntegratedRecorderEngine):
@@ -100,6 +100,15 @@ class ProcessManager:
         if parser_rooms:
             merged.extend(parser_rooms)
         return merged
+
+    _combined_room_snapshot = room_snapshot
+
+    def active_monitoring_keys(self) -> set[str]:
+        """当前线程存活且停止事件未置位的房间 room_key 集合（Lane 2 防御式调用）。"""
+        proc = self._proc
+        if isinstance(proc, IntegratedRecorderEngine):
+            return proc.active_monitoring_keys()
+        return set()
 
     def _remember_exit(self):
         """在旧录制轮次资料被替换前，保存已退出时间和可唯一关联的缓存文件。"""
@@ -141,7 +150,7 @@ class ProcessManager:
 
     @contextmanager
     def archive_context(self):
-        # 从读取状态到完成归档期间，不能让新轮次替换这份退出证据。
+        # 快照生成阶段持锁；归档主体（yield）在锁外执行，避免归档 IO 卡住状态锁。
         with self._lock:
             self._remember_exit()
             from app.services.file_scanner import file_fingerprint
@@ -154,8 +163,13 @@ class ProcessManager:
                     continue
                 if actual[:2] == saved[:2] and (actual == saved or owner not in self._run_rooms):
                     current_files[path] = actual
-            yield self.is_running(), self._combined_room_snapshot(), current_files
-            self._exited_files = {path: value for path, value in self._exited_files.items() if path.is_file()}
+            states = self._combined_room_snapshot()
+            running = self.is_running()
+        try:
+            yield running, states, current_files
+        finally:
+            with self._lock:
+                self._exited_files = {path: value for path, value in self._exited_files.items() if path.is_file()}
 
     def session_revision(self, rooms):
         from app.services.url_config import revision
@@ -253,8 +267,11 @@ class ProcessManager:
             return {"ok": True, "pid": engine.pid}
 
     def _handle_engine_exit(self, code: int) -> None:
+        # 锁内仅更新退出状态；日志/回调在锁外触发，由本方法统一复位手动停止标记。
         with self._lock:
-            self._on_exit(code)
+            self._exit_code = code
+        self._on_exit(code)
+        with self._lock:
             self._remember_exit()
 
     def _on_exit(self, code: int) -> None:
@@ -303,58 +320,59 @@ class ProcessManager:
         return "timed_out" if time.monotonic() >= self._exit_deadline else "waiting"
 
     def stop(self, *, graceful_only: bool = False) -> dict:
+        # 锁内只读取 proc 引用并置手动停止标记；锁外再等待/停止子进程，避免在锁内做 IO 与回调。
         with self._lock:
             if not self.is_running():
                 return {"ok": True, "msg": "not running"}
             proc = self._proc
             self._manual_stop = True
-            log_bus.emit(
-                "正在安全停止录制引擎，等待 FFmpeg 收尾……",
-                level="warning",
-                source="system",
-                kind="recorder",
-            )
-            if isinstance(proc, IntegratedRecorderEngine):
-                try:
-                    result = proc.stop(graceful_only=graceful_only)
-                except RuntimeError:
-                    if graceful_only:
-                        self._manual_stop = False
-                    raise
+        log_bus.emit(
+            "正在安全停止录制引擎，等待 FFmpeg 收尾……",
+            level="warning",
+            source="system",
+            kind="recorder",
+        )
+        if isinstance(proc, IntegratedRecorderEngine):
+            try:
+                result = proc.stop(graceful_only=graceful_only)
+            except RuntimeError:
+                # H-01：优雅超时不复位 _manual_stop；worker 已在退出，由 _handle_engine_exit 统一收尾。
+                raise
+            with self._lock:
                 self._exit_code = proc.exitstatus
                 self._remember_exit()
-                return result
+            return result
 
-            # 兼容单测中注入的模拟进程对象
-            try:
-                proc.write("\x03")
-            except Exception as exc:  # noqa: BLE001
-                log_bus.emit(f"发送中断失败: {exc}", level="error", source="system")
+        # 兼容单测中注入的模拟进程对象
+        try:
+            proc.write("\x03")
+        except Exception as exc:  # noqa: BLE001
+            log_bus.emit(f"发送中断失败: {exc}", level="error", source="system")
 
-            deadline = time.monotonic() + settings.STOP_TIMEOUT
-            while time.monotonic() < deadline:
-                if not proc.isalive():
-                    self._exit_code = proc.exitstatus
-                    return {"ok": True, "exit_code": proc.exitstatus}
-                time.sleep(0.5)
+        deadline = time.monotonic() + settings.STOP_TIMEOUT
+        while time.monotonic() < deadline:
+            if not proc.isalive():
+                self._exit_code = proc.exitstatus
+                return {"ok": True, "exit_code": proc.exitstatus}
+            time.sleep(0.5)
 
-            if graceful_only:
-                self._manual_stop = False
-                raise RuntimeError("等待录像收尾超时，录制器仍在运行；请到实时日志检查并手动停止")
+        if graceful_only:
+            # 同样不复位 _manual_stop。
+            raise RuntimeError("等待录像收尾超时，录制器仍在运行；请到实时日志检查并手动停止")
 
-            log_bus.emit("等待优雅退出超时，强制结束进程", level="error", source="system", kind="recorder")
-            try:
-                proc.terminate()
-            except Exception:  # noqa: BLE001
-                proc.kill()
-            deadline = time.monotonic() + 3
-            while proc.isalive() and time.monotonic() < deadline:
-                time.sleep(0.1)
+        log_bus.emit("等待优雅退出超时，强制结束进程", level="error", source="system", kind="recorder")
+        try:
+            proc.terminate()
+        except Exception:  # noqa: BLE001
+            proc.kill()
+        deadline = time.monotonic() + 3
+        while proc.isalive() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        if proc.isalive():
+            proc.kill()
             if proc.isalive():
-                proc.kill()
-                if proc.isalive():
-                    raise RuntimeError("录制进程未能退出，请检查进程状态")
-            return {"ok": True, "forced": True}
+                raise RuntimeError("录制进程未能退出，请检查进程状态")
+        return {"ok": True, "forced": True}
 
     def shutdown(self) -> dict:
         with self._lock:

@@ -73,3 +73,26 @@ jobs:
       - name: Build frontend bundle
         working-directory: src/frontend
         run: npm run build
+
+  launcher-build:
+    name: Launcher Build & Public Packaging Tests (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compile Launcher.cs and run launcher offline tests
+        shell: pwsh
+        run: python -B src/launcher/test_launcher.py
+
+      - name: Run public packaging & release tool unit tests
+        working-directory: src/backend
+        shell: pwsh
+        env:
+          PYTHONPATH: tests
+        run: python -B -m unittest test_public_release test_release_tool -v

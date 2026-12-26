@@ -189,7 +189,9 @@ class AutomationTests(unittest.TestCase):
         restarted = AutomationService(Mock(), history_path=history)
         restarted._restore_alert_history()
         write, exit_alert = list(restarted._alerts)
-        self.assertEqual(write["room_url"], "https://live.douyin.com/22222001")
+        from app.services.alert_history import room_reference
+        self.assertNotIn("22222001", history.read_text(encoding="utf-8"))
+        self.assertEqual(write["room_ref"], room_reference(first_url))
         self.assertTrue(write["read"])
         self.assertFalse(write["resolved"])
         self.assertTrue(exit_alert["resolved"])
@@ -360,10 +362,12 @@ class AutomationTests(unittest.TestCase):
         self.assertTrue(restarted.snapshot(at=end.timestamp())["plans"][0]["completed"])
         self.assertEqual(config.load()["baselines"], {})
         from app.api.routes_rooms import ControlIn, control_rooms
+        from app.services.process_manager import process_manager
+        session_revision = process_manager.session_revision(url_config.load(self.urlfile))
         with (patch("app.services.automation.automation", restarted),
               patch.object(routes_process.process_manager, "session_rooms", None),
               patch.object(routes_process, "start_recorder", return_value={"ok": True}) as start):
-            result = control_rooms(ControlIn(urls=[a], action="start", scope="session"))
+            result = control_rooms(ControlIn(urls=[a], action="start", scope="session", expected_revision=session_revision))
         self.assertEqual(result["monitoring"], [a])
         start.assert_called_once()
 

@@ -2,6 +2,8 @@
 """录制器进程启停与状态接口。"""
 from __future__ import annotations
 
+import os
+import subprocess
 import threading
 import time
 
@@ -14,6 +16,13 @@ from app.services.stop_receipts import stop_receipts
 router = APIRouter(prefix="/api", tags=["recorder"])
 _control_lock = threading.RLock()
 _operation = ""
+
+
+def explorer_open(path, *, select: bool = False) -> None:
+    """用 SystemRoot 完整路径启动资源管理器；/select 带安全引号，供 files/process 共用。"""
+    exe = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "explorer.exe")
+    argument = f'/select,"{path}"' if select else str(path)
+    subprocess.Popen([exe, argument])
 
 
 def _observe_receipts(data, observed_at):
@@ -281,10 +290,10 @@ def finish_delayed_capture():
 def _finish_subtitles(*, scoped_urls=None, align=True) -> list[str]:
     """自动退出前等待最近的媒体写入稳定，再补齐最后一段 SRT。"""
     from app.services.automation import automation
-    from app.services.file_scanner import recording_files
+    from app.services.file_scanner import staging_files
     deadline = time.monotonic() + 35
     while True:
-        if not any(time.time() - stat.st_mtime < 30 for _, stat in recording_files()):
+        if not any(time.time() - stat.st_mtime < 30 for _, stat in staging_files()):
             break
         if time.monotonic() >= deadline:
             raise RuntimeError("录像文件仍在写入，已取消退出或关机")
@@ -340,21 +349,22 @@ def stop_report(report_id: str | None = None):
 
 @router.post('/recorder/stop-report/locate')
 def locate_stop_file(report_id: str, file_id: str):
-    import subprocess
     try:path=stop_receipts.locate(report_id,file_id)
     except PermissionError as exc:raise HTTPException(403,str(exc))
     except FileNotFoundError as exc:raise HTTPException(404,str(exc))
-    subprocess.Popen(['explorer.exe','/select,',str(path)])
+    explorer_open(path, select=True)
     return {'ok':True}
 
 @router.post('/recorder/stop-report/play')
 def play_stop_file(report_id: str, file_id: str):
-    import os
+    from app.services import file_scanner
     try:
         path = stop_receipts.locate(report_id, file_id, playable=True)
     except FileNotFoundError as exc:
         raise HTTPException(404, str(exc)) from exc
     except PermissionError as exc:
         raise HTTPException(403, str(exc)) from exc
+    if path.suffix.lower() not in file_scanner.PLAYABLE_EXTENSIONS:
+        raise HTTPException(400, "请选择录像或音频文件，播放列表索引不可直接打开")
     os.startfile(str(path))
     return {"ok": True}

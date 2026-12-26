@@ -57,12 +57,14 @@ Powered by a table-driven integration of **[ihmily/DouyinLiveRecorder](https://g
 
 ## Download & Installation
 
-Get the latest Windows x64 build from **[Releases](https://github.com/wentao-sun/LiveCap/releases)**:
+New rooms start in standby. Select the monitoring option when adding a room, or use **Start All** on the Launchpad to start eligible rooms. Advanced settings hide stored credentials. Leave a field blank to keep its value or select the corresponding checkbox to clear it.
+
+Get the latest Windows x64 build from **[Releases](https://github.com/wentao-sun/LiveCap/releases/tag/v0.1.0)**:
 
 | Package | Filename | Best For |
 | --- | --- | --- |
-| **Windows Installer (Recommended)** | `LiveCap-Danmaku-Setup-v0.1.0.exe` | Guided installation with Desktop & Start Menu shortcuts, preserves existing `config/` on upgrade, standard Windows uninstaller, no admin privileges required |
-| **Portable ZIP** | `LiveCap-Danmaku-Portable-v0.1.0.zip` | Extract anywhere and run `DouyinLiveRecorderWeb.exe` directly |
+| **Windows Installer (Recommended)** | [`LiveCap-Danmaku-Setup-v0.1.0.exe`](https://github.com/wentao-sun/LiveCap/releases/download/v0.1.0/LiveCap-Danmaku-Setup-v0.1.0.exe) | Guided installation with Desktop & Start Menu shortcuts, preserves existing `config/` on upgrade, standard Windows uninstaller, no admin privileges required |
+| **Portable ZIP** | [`LiveCap-Danmaku-Portable-v0.1.0.zip`](https://github.com/wentao-sun/LiveCap/releases/download/v0.1.0/LiveCap-Danmaku-Portable-v0.1.0.zip) | Extract to a new writable folder and run `DouyinLiveRecorderWeb.exe` directly |
 
 > Matching `.sha256` checksum files are published alongside each binary for integrity verification.
 

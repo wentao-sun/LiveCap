@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { alertScope, matchesRoom, retainSelection, latestReplay, messageMatches, messageDestination, powerPreview, retainRoomSelection, orderedSegments, planHint, planStatus } from '../src/state/workflows.mjs'
+import { alertScope, matchesRoom, retainSelection, latestReplay, messageMatches, messageDestination, powerPreview, retainRoomSelection, orderedSegments, planHint, planStatus, rowLabel } from '../src/state/workflows.mjs'
 test('status filtering never treats live-only or paused as confirmed recording',()=>{
  assert.equal(matchesRoom({status:'recording'},'recording'),true)
  for(const status of ['live','paused','unknown']) assert.equal(matchesRoom({status},'recording'),false)
@@ -85,4 +85,25 @@ test('plan status counts rooms still monitored after individual pauses and recov
   assert.equal(planStatus({ ...active, paused_rooms: ['a', 'b'], monitoring_count: 0 }), '全部房间已暂停 · 0 间监测')
   assert.equal(planStatus({ ...active, paused_rooms: ['a'], monitoring_count: 1 }), '部分房间已暂停 · 1 间监测')
   assert.equal(planStatus({ ...active, held_rooms: ['a', 'b'], monitoring_count: 0 }), '等待房间接管 · 0 间监测')
+})
+
+test('room match prefers room_key, falling back to url and douyin id', () => {
+  const row = { url: 'https://live.douyin.com/22222001', room_key: 'douyin/22222001', status: 'all' }
+  assert.equal(matchesRoom(row, 'all', 'douyin/22222001'), true)
+  assert.equal(matchesRoom(row, 'all', 'https://live.douyin.com/22222001'), true)
+  assert.equal(matchesRoom(row, 'all', 'https://live.douyin.com/22222002'), false)
+})
+
+test('room label prefers anchor/nickname and never shows platform session key', () => {
+  assert.equal(rowLabel({ anchor_name: '备注主播', display_name: 'bilibili:123456' }), '备注主播')
+  assert.equal(rowLabel({ nickname: '独立昵称', display_name: 'bilibili:123456' }), '独立昵称')
+  assert.equal(rowLabel({ display_name: 'bilibili:123456' }), '')
+  assert.equal(rowLabel({ display_name: 'bilibili:123456', url: 'https://live.bilibili.com/123456' }), 'https://live.bilibili.com/123456')
+})
+
+test('alert scope prefers room_key in the stage label', () => {
+  const byKey = alertScope({ category: 'danmaku', stage: 'connection', room_key: 'douyin/22222001', impact: 'capture_while_writing' })
+  assert.match(byKey.stage, /房间 douyin\/22222001/)
+  const byUrl = alertScope({ category: 'system', stage: 'path', room_url: 'https://live.douyin.com/22222001' })
+  assert.match(byUrl.stage, /房间 22222001/)
 })

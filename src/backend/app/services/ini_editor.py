@@ -168,3 +168,19 @@ FIELD_SPECS: dict[str, dict[str, dict]] = {
     },
     "Cookie": {"抖音cookie": {"type": "longtext"}},
 }
+
+
+def sensitive_field(section: str, key: str) -> bool:
+    """敏感项只提供设置状态。录制设置中同名的布尔开关仍可编辑。"""
+    if FIELD_SPECS.get(section, {}).get(key, {}).get("type") in ("bool", "enum", "number"):
+        return False
+    group = section.casefold()
+    if any(word in group for word in ("cookie", "账号", "密码", "authorization", "登录", "凭据", "密钥")):
+        return True
+    if "推送" in section and key not in FIELD_SPECS.get(section, {}):
+        return True
+    return any(word in key.casefold() for word in (
+        "cookie", "password", "passwd", "token", "secret", "key", "partner_code", "partnercode",
+        "authorization", "webhook", "账号", "密码", "密钥", "授权码", "代理地址", "自定义脚本",
+        "登录", "邮箱", "用户名", "账户", "认证", "令牌", "推送地址",
+    ))

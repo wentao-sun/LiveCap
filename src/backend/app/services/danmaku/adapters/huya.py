@@ -34,6 +34,8 @@ CMD_PUSH_MESSAGE = 7
 CMD_REGISTER_GROUP = 16
 CMD_REGISTER_GROUP_RSP = 17
 CMD_HEARTBEAT = 5
+CMD_HEARTBEAT_ACK = 6
+CMD_REGISTER_GROUP_RSP_V2 = 21
 CMD_PUSH_MESSAGE_V2 = 22
 
 URI_CHAT = 1400
@@ -259,8 +261,7 @@ class HuyaDanmakuClient(BaseDanmakuClient):
     @staticmethod
     def _extract_luid(html: str) -> int:
         for pattern in _LUID_PATTERNS:
-            match = pattern.search(html)
-            if match:
+            for match in pattern.finditer(html):
                 value = int(match.group(1))
                 if value > 0:
                     return value
@@ -293,7 +294,7 @@ class HuyaDanmakuClient(BaseDanmakuClient):
 
         cmd_type = int(command.get(0) or 0)
         v_data = command.get(1)
-        if cmd_type in (CMD_HEARTBEAT, CMD_REGISTER_GROUP_RSP):
+        if cmd_type in (CMD_HEARTBEAT, CMD_REGISTER_GROUP_RSP, CMD_HEARTBEAT_ACK, CMD_REGISTER_GROUP_RSP_V2):
             self._mark_transport_alive(ws)
             return
         if not isinstance(v_data, (bytes, bytearray)):

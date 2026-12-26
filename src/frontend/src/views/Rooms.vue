@@ -31,7 +31,7 @@ import DanmakuCookieDialog from '../components/DanmakuCookieDialog.vue'
 import DanmakuPreferences from '../DanmakuPreferences.vue'
 import { useRoomActions } from '../composables/useRoomActions'
 import { recordingLabels, roomDotClass, roomLiveLabel, statusType } from '../state/roomStatus'
-import { filters, matchesRoom, planHint, retainRoomSelection } from '../state/workflows.mjs'
+import { filters, matchesRoom, planHint, retainRoomSelection, rowLabel } from '../state/workflows.mjs'
 import { formatMegabytes, formatShortDateTime, formatTime } from '../utils/format'
 
 const route = useRoute()
@@ -391,7 +391,7 @@ onBeforeUnmount(() => {
             <span class="status-dot" :class="dotClass(row)" aria-hidden="true" />
             <div class="item-main">
               <div class="item-name-row">
-                <span class="item-name">{{ row.display_name }}</span>
+                <span class="item-name">{{ rowLabel(row) }}</span>
                 <span v-if="row.danmaku?.has_session" class="dm-mini" title="弹幕采集中">弹</span>
               </div>
               <div class="item-sub">
@@ -407,7 +407,7 @@ onBeforeUnmount(() => {
                 :model-value="isRowActive(row)"
                 :loading="isRowBusy(row.url) || Boolean(stopStates[row.url]) || row.status === 'stopping'"
                 :disabled="serviceLocked || isRowBusy(row.url) || row.status === 'stopping' || Boolean(stopStates[row.url])"
-                :aria-label="`${row.display_name} 录制开关`"
+                :aria-label="`${rowLabel(row)} 录制开关`"
                 @change="(val) => controlRooms([row], val ? 'start' : 'stop')"
               />
               <el-tag v-else size="small" type="info">计划</el-tag>
@@ -432,7 +432,7 @@ onBeforeUnmount(() => {
             <div class="detail-identity">
               <div class="detail-title-row">
                 <span class="status-dot large" :class="dotClass(activeRoom)" aria-hidden="true" />
-                <h2>{{ activeRoom.display_name }}</h2>
+                <h2>{{ rowLabel(activeRoom) }}</h2>
                 <el-tag v-if="activeRoom.danmaku?.platform_label" size="small" effect="plain">
                   {{ activeRoom.danmaku.platform_label }}
                 </el-tag>
@@ -693,7 +693,7 @@ onBeforeUnmount(() => {
     />
 
     <el-dialog v-model="prefDialogOpen" title="弹幕采集内容" width="min(520px, 95vw)" destroy-on-close>
-      <p v-if="activeRoom" style="margin-top: 0; font-weight: 600">{{ activeRoom.display_name }}</p>
+      <p v-if="activeRoom" style="margin-top: 0; font-weight: 600">{{ rowLabel(activeRoom) }}</p>
       <DanmakuPreferences
         v-if="activeRoom?.danmaku"
         :key="activeRoom.url"

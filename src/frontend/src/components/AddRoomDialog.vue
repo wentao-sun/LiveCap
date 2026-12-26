@@ -25,7 +25,7 @@ const emit = defineEmits(['update:modelValue', 'added'])
 const recorder = useRecorder()
 const addMode = ref('single')
 const batchText = ref('')
-const startOnAdd = ref(true)
+const startOnAdd = ref(false)
 const saving = ref(false)
 const addressInput = ref(null)
 const form = reactive({ url: '', anchor_name: '', quality: '' })
@@ -36,7 +36,7 @@ watch(
     if (open) {
       addMode.value = 'single'
       batchText.value = ''
-      startOnAdd.value = true
+      startOnAdd.value = false
       Object.assign(form, { url: '', anchor_name: '', quality: '' })
     }
   }
@@ -67,39 +67,42 @@ async function submit() {
 
   saving.value = true
   try {
-    const addedUrls = []
+    const addedObjs = []
     let failed = 0
     for (const url of urlsToAdd) {
       try {
+        // 后端始终以 enabled=False 待命落盘，前端这里固定传 false，不再随“立即监测”勾选。
         await api.post('/api/rooms', {
           url,
           anchor_name: addMode.value === 'single' ? form.anchor_name.trim() : '',
           quality: form.quality,
-          enabled: startOnAdd.value,
+          enabled: false,
           default_danmaku: true,
         })
-        addedUrls.push(url)
+        addedObjs.push({ url })
       } catch {
         failed++
       }
     }
-    if (!addedUrls.length) return
+    if (!addedObjs.length) {
+      ElMessage.warning(failed ? '地址格式无效或添加失败' : '请先填写直播间地址')
+      return
+    }
     close()
+    // 批量添加结束后统一刷新一次快照，controlRooms 会从最新房间行取完整信息。
     await recorder.refresh().catch(() => {})
 
-    if (startOnAdd.value) {
+    if (startOnAdd.value && addedObjs.length) {
       try {
-        const currentRooms = recorder.state.status.rooms || []
-        const targets = addedUrls.map((u) => currentRooms.find((r) => r.url === u)).filter(Boolean)
-        if (targets.length) await props.controlRooms(targets, 'start', false)
+        await props.controlRooms(addedObjs, 'start', false)
       } catch {
         ElMessage.warning('直播间已保存，启动监测未完成，可在列表点击开关重试')
       }
     } else {
-      ElMessage.success(addedUrls.length > 1 ? `已添加 ${addedUrls.length} 个直播间` : '直播间已添加')
+      ElMessage.success(addedObjs.length > 1 ? `已添加 ${addedObjs.length} 个直播间` : '直播间已添加')
     }
     if (failed) ElMessage.warning(`其中 ${failed} 条地址格式无效或添加失败`)
-    emit('added', addedUrls)
+    emit('added', addedObjs.map((o) => o.url))
   } finally {
     saving.value = false
   }

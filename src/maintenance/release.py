@@ -6,7 +6,7 @@
 2. verify：在隔离临时目录运行 verify_portable.py 并校验 EXE 哈希与全部检查项；
 3. pack：装配构建信息、git archive 干净源码、文档与验证记录 → 生成正式免安装 ZIP 与 SHA-256（可选部署到项目根目录新版本文件夹）。
 
-运行示例（在项目根目录 F:\\大创）：
+运行示例（在项目根目录）：
   .\\src\\backend\\.venv\\Scripts\\python.exe src\\maintenance\\release.py prepare --version v2.7.0 --from-archive 历史版本备份\\v2.6.8_20261209_01.zip
   .\\src\\backend\\.venv\\Scripts\\python.exe src\\maintenance\\release.py verify --candidate src\\build-output\\v2.7.0\\DouyinLiveRecorderWeb
   .\\src\\backend\\.venv\\Scripts\\python.exe src\\maintenance\\release.py pack --version v2.7.0 --build 20261223.01 --commit <git_sha> --candidate src\\build-output\\v2.7.0\\DouyinLiveRecorderWeb --from-archive 历史版本备份\\v2.6.8_20261209_01.zip --deploy
@@ -267,10 +267,14 @@ def cmd_prepare(args: argparse.Namespace, repo_root: Path) -> None:
         ("THIRD_PARTY_NOTICES.md", "第三方组件与开源声明.txt"),
         ("src/backend/LICENSE-AGPL-3.0.txt", "LICENSE-AGPL-3.0.txt"),
         ("src/backend/LICENSE-DouyinLiveRecorder-MIT.txt", "LICENSE-DouyinLiveRecorder-MIT.txt"),
+        ("src/resources/licenses/GPL-3.0.txt", "ffmpeg/LICENSE-GPL-3.0.txt"),
     ):
         src_file = repo_root / src_rel
         if src_file.is_file():
             shutil.copy2(src_file, candidate / dst_name)
+    gpl_dst = candidate / "ffmpeg" / "LICENSE-GPL-3.0.txt"
+    if not gpl_dst.is_file() or gpl_dst.stat().st_size == 0:
+        raise FileNotFoundError(f"缺少 FFmpeg GPL 许可证文本：{gpl_dst}")
     assert_no_reparse_points(candidate)
     print(f"[release] 候选包就绪：{candidate}")
     print(f"[release] 已从 {archive.name}（SHA-256: {archive_sha[:16]}...）安全提取 {count} 个内置 FFmpeg 与默认配置文件。")
@@ -311,7 +315,9 @@ def cmd_pack(args: argparse.Namespace, repo_root: Path) -> None:
     candidate = Path(args.candidate).resolve()
     assert_no_reparse_points(candidate)
     exe = candidate / "DouyinLiveRecorderWeb.exe"
-    launcher = repo_root / "启动最新版.exe"
+    launcher = Path(args.launcher).absolute() if args.launcher else repo_root / "启动最新版.exe"
+    if launcher.name != "启动最新版.exe" or launcher.is_symlink() or launcher.resolve() != launcher:
+        raise ValueError("须提供普通目录下独立编译的启动最新版.exe")
     if not exe.is_file() or not launcher.is_file():
         raise FileNotFoundError("缺少候选主程序或根目录 启动最新版.exe")
 
@@ -335,7 +341,7 @@ def cmd_pack(args: argparse.Namespace, repo_root: Path) -> None:
     exe_sha = sha256_file(exe)
     if report.get("exe_sha256") != exe_sha:
         raise ValueError("portable-validation.json 中的 exe_sha256 与当前候选包不匹配，请先执行 verify")
-    if not all(report.get("checks", {}).values()):
+    if not report.get("checks") or not all(value is True for value in report["checks"].values()):
         raise ValueError("portable-validation.json 存在未通过的检查项")
 
     # 在独立的装配目录生成完整发布包，不污染原候选包
@@ -406,6 +412,7 @@ def cmd_pack(args: argparse.Namespace, repo_root: Path) -> None:
             launcher.name,
             f"{args.version}/DouyinLiveRecorderWeb.exe",
             f"{args.version}/ffmpeg/ffmpeg.exe",
+            f"{args.version}/ffmpeg/LICENSE-GPL-3.0.txt",
             f"{args.version}/config/config.ini",
             f"{args.version}/config/URL_config.ini",
             f"{args.version}/LICENSE-AGPL-3.0.txt",
@@ -460,6 +467,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_pack.add_argument("--candidate", required=True, help="通过 verify 的候选包路径")
     p_pack.add_argument("--from-archive", required=True, help="录制核心来源正式 ZIP")
     p_pack.add_argument("--evidence", nargs="*", default=[], help="随包附带的额外验证日志或报告路径")
+    p_pack.add_argument("--launcher", help="独立编译的启动最新版.exe，默认沿用根目录启动器")
     p_pack.add_argument("--deploy", action="store_true", help="将装配好的版本部署到项目根目录")
     return parser
 

@@ -16,6 +16,14 @@ MEDIA_EXTENSIONS = {
     ".m3u8", ".mov", ".webm", ".aac", ".wav",
 }
 
+# 可直接调用系统播放器打开的扩展名；.m3u8 为播放列表索引，不允许本地直接打开。
+PLAYABLE_EXTENSIONS = MEDIA_EXTENSIONS - {".m3u8"}
+
+# 允许通过 /download 导出的扩展名白名单（播放列表索引 .m3u8 不导出）。
+DOWNLOAD_EXTENSIONS = PLAYABLE_EXTENSIONS | {".srt", ".txt", ".jsonl"}
+
+STAGING_DIR_NAME = ".录制缓存"
+
 
 def get_save_root() -> Path:
     """保存根目录：优先取 config.ini 自定义路径；未设置时共享版用公共 download，独立版用默认 downloads。"""
@@ -46,9 +54,52 @@ class UnsafeRecordingPath(PermissionError):
     pass
 
 
+def _protected_prefixes() -> list[Path]:
+    """系统目录、程序目录与共享配置目录，保存位置不得与其重叠。"""
+    prefixes: list[Path] = []
+    system_root = os.environ.get("SystemRoot")
+    if system_root:
+        prefixes.append(Path(system_root))
+        prefixes.append(Path(system_root) / "System32")
+    for env_var in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
+        value = os.environ.get(env_var)
+        if value:
+            prefixes.append(Path(value))
+    for attr in ("CONFIG_DIR", "RECORDER_DIR"):
+        candidate = getattr(settings, attr, None)
+        if candidate is not None:
+            prefixes.append(Path(candidate))
+    if settings.FROZEN:
+        prefixes.append(settings.EXE_DIR)
+    prefixes.append(Path(settings.RECORDER_DIR).parent / "共享配置")
+    shared = settings.shared_download_root()
+    if shared is not None:
+        prefixes.append(shared.parent / "共享配置")
+    return [p for p in dict.fromkeys(prefixes) if str(p)]
+
+
 def checked_directory(path: Path) -> Path:
     """目录各级必须是普通目录。尚未创建的部分由调用者按需创建。"""
     absolute = Path(os.path.abspath(path))
+    # UNC 网络路径在 lstat 之前纯词法拒绝，避免触碰主机外路径。
+    if str(absolute).startswith("\\\\"):
+        raise UnsafeRecordingPath("保存位置不支持 UNC 网络路径")
+    for prefix in _protected_prefixes():
+        # 单机默认录像及其暂存允许位于程序目录内，其余子目录仍须保护。
+        allowed = (settings.DEFAULT_DOWNLOADS,
+                   settings.DEFAULT_DOWNLOADS.parent / STAGING_DIR_NAME / settings.DEFAULT_DOWNLOADS.name)
+        if prefix == settings.RECORDER_DIR and any(absolute.is_relative_to(path) for path in allowed):
+            continue
+        if absolute.is_relative_to(prefix) or prefix.is_relative_to(absolute):
+            raise UnsafeRecordingPath("保存位置不能与系统目录、程序目录或共享配置目录重叠")
+    return checked_local_directory(absolute)
+
+
+def checked_local_directory(path: Path) -> Path:
+    """内部文件只验证本地路径及逐级重解析点，不套用用户保存目录规则。"""
+    absolute = Path(os.path.abspath(path))
+    if str(absolute).startswith("\\\\"):
+        raise UnsafeRecordingPath("不支持 UNC 网络路径")
     for directory in (*reversed(absolute.parents), absolute):
         try:
             info = directory.lstat()
@@ -66,7 +117,10 @@ def is_reparse(info: os.stat_result) -> bool:
 
 
 def checked_save_root() -> Path:
-    return checked_directory(get_save_root())
+    path = get_save_root()
+    if STAGING_DIR_NAME in path.parts:
+        raise UnsafeRecordingPath("不能将录制缓存作为公共保存目录")
+    return checked_directory(path)
 
 
 def checked_staging_root(*, create=False) -> Path:
@@ -103,11 +157,19 @@ def recording_files():
             yield path, info
 
 
+def staging_files():
+    """仅扫描暂存（录制缓存）目录；收尾稳定检查只关注尚未归档的在录分段。"""
+    for path, info in iter_files(checked_staging_root(), MEDIA_EXTENSIONS):
+        yield path, info
+
+
 def resolve_safe(rel_path: str) -> tuple[Path, Path]:
     root = checked_save_root()
     rel = Path(rel_path)
     if rel.anchor or ".." in rel.parts or any(":" in part for part in rel.parts):
         raise UnsafeRecordingPath("路径越界，拒绝访问")
+    if STAGING_DIR_NAME in rel.parts:
+        raise UnsafeRecordingPath("拒绝访问内部录制缓存目录")
     return root, checked_entry(root, root / rel)
 
 
@@ -115,7 +177,7 @@ def checked_entry(root: Path, path: Path) -> Path:
     target = Path(os.path.abspath(path))
     if not target.is_relative_to(root):
         raise UnsafeRecordingPath("路径越界，拒绝访问")
-    checked_directory(target.parent if target != root else root)
+    checked_local_directory(target.parent if target != root else root)
     try:
         info = target.lstat()
     except FileNotFoundError:

@@ -79,11 +79,19 @@ class TwitchDanmakuClient(BaseDanmakuClient):
     platform_label = "Twitch"
     heartbeat_seconds = 45.0
 
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._channel = ""
+        self._numeric_room_id = ""
+
     def _resolve_room(self) -> None:
         channel = (self.room_code or "").strip().lower()
         if not channel:
             raise RoomIdMissing("无法从链接识别 Twitch 频道名")
-        self.room_id = channel
+        self._channel = channel
+        # 数字房号与频道 login 分离：重连时保留已解析到的数字房号，避免会话被切分。
+        if not self.room_id:
+            self.room_id = self._numeric_room_id or channel
         if not self.nickname:
             self.nickname = channel
         self._emit_status()
@@ -96,7 +104,7 @@ class TwitchDanmakuClient(BaseDanmakuClient):
         ws.send("CAP REQ :twitch.tv/tags twitch.tv/commands")
         ws.send("PASS SCHMOOPIIE")
         ws.send(f"NICK {nick}")
-        ws.send(f"JOIN #{self.room_code.lower()}")
+        ws.send(f"JOIN #{self._channel or self.room_code.lower()}")
 
     def _send_heartbeat(self, ws) -> None:
         ws.send("PING :tmi.twitch.tv")
@@ -129,7 +137,7 @@ class TwitchDanmakuClient(BaseDanmakuClient):
             if cmd == "ROOMSTATE":
                 room_id = parsed["tags"].get("room-id")
                 if room_id:
-                    self.room_id = room_id
+                    self._numeric_room_id = self.room_id = room_id
                 self._mark_transport_alive(ws)
                 continue
             if cmd in ("PRIVMSG", "USERNOTICE"):

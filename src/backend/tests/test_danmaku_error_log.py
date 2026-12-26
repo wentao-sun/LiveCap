@@ -223,3 +223,26 @@ class DanmakuErrorLogTests(unittest.TestCase):
             previous = root / "logs/danmaku-errors.1.jsonl"
             self.assertEqual(json.loads(current.read_text(encoding="utf-8"))["room"], "345678")
             self.assertEqual(json.loads(previous.read_text(encoding="utf-8"))["room"], "234567")
+
+    def test_multi_platform_error_log_alert_url_and_diagnostics_alias_align(self):
+        from app.services import alert_history, diagnostics
+
+        cases = (
+            ("https://live.bilibili.com/21452505?spm=secret", "https://live.bilibili.com/21452505", "bilibili:21452505"),
+            ("https://douyu.com/9999?foo=bar", "https://www.douyu.com/9999", "douyu:9999"),
+            ("https://huya.com/lpl?from=1", "https://www.huya.com/lpl", "huya:lpl"),
+            ("https://twitch.tv/shroud?ref=x", "https://www.twitch.tv/shroud", "twitch:shroud"),
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with patch.object(settings, "BACKEND_DIR", root):
+                for raw_url, expected_public, session_key in cases:
+                    self.assertEqual(alert_history.public_room_url(raw_url), expected_public)
+                    error_log.record_connection_error(session_key, "websocket_handshake", RuntimeError("secret"))
+                    self.assertEqual(diagnostics._room_alias(raw_url), diagnostics._room_alias(session_key))
+                # 私有/未知链接与非规范标识必须仍被过滤
+                self.assertIsNone(alert_history.public_room_url("https://private.example.invalid/live/token123"))
+                self.assertIsNone(alert_history.public_room_url("123456"))
+                error_log.record_connection_error("https://private.example.invalid/secret", "signature", RuntimeError())
+            rows = [json.loads(line) for line in (root / "logs/danmaku-errors.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([row["room"] for row in rows], [k for _, _, k in cases] + [""])

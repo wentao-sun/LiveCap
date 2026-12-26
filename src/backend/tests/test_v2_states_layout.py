@@ -201,7 +201,7 @@ class V2Tests(FilesCase):
         from app.services import ini_editor
         prepare()
         with patch('app.services.process_manager.process_manager.is_running',return_value=True):
-            update_config({'changes':{'录制设置':{settings.SAVE_PATH_KEY:str(self.root)}}})
+            update_config({'changes':{'录制设置':{settings.SAVE_PATH_KEY:str(self.root)}},'expected_revision':get_config()['revision']})
         values=ini_editor.get_values(ini_editor.load_file(self.config))['录制设置']
         self.assertEqual(values[settings.SAVE_PATH_KEY],str(file_scanner.get_staging_root().resolve()))
         public=next(s for s in get_config()['sections'] if s['name']=='录制设置')['values']

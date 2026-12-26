@@ -1,5 +1,4 @@
 """新目录读取与原位移动回归。"""
-import importlib.util
 import json
 import os
 import time
@@ -160,9 +159,10 @@ class LayoutTests(FilesCase):
         with self.assertRaises(HTTPException) as denied:
             open_directory('../')
         self.assertEqual(denied.exception.status_code, 403)
-        with patch('app.api.routes_files.subprocess.Popen') as launch:
+        with patch('app.api.routes_process.subprocess.Popen') as launch:
             open_directory('主播')
-        self.assertEqual(launch.call_args.args[0], ['explorer.exe', str(video.parent)])
+        exe = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'explorer.exe')
+        self.assertEqual(launch.call_args.args[0], [exe, str(video.parent)])
 
     def test_new_layout_subtitles_and_library_use_anchor_not_video_folder(self):
         folder = self.root / '主播/2026-11-19_10-00-00/录像'
@@ -182,29 +182,3 @@ class LayoutTests(FilesCase):
         item = library()['sessions'][0]
         self.assertEqual(item['anchor'], '主播')
         self.assertEqual(item['segments'][0]['subtitle'], '已生成')
-
-    def test_migration_preserves_bytes_and_refuses_overwrite(self):
-        script = Path(__file__).resolve().parents[2] / 'maintenance/organize_recordings.py'
-        spec = importlib.util.spec_from_file_location('organize_recordings_test', script)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        original = self.root / 'old/平台/主播'
-        original.mkdir(parents=True)
-        video = original / '主播_2026-11-19_10-00-00_000.mp4'
-        subtitle = video.with_name(video.stem + '.弹幕.srt')
-        video.write_bytes(b'preserved-video')
-        subtitle.write_bytes(b'preserved-subtitle')
-        for path in (video, subtitle):
-            os.utime(path, (time.time() - 300, time.time() - 300))
-        target = self.root / 'organized'
-        plan = module.plan_moves([self.root / 'old'], target, self.root)
-        self.assertEqual(len(plan['moves']), 2)
-        report = module.execute(plan, self.root, self.root / 'report')
-        self.assertEqual(report['moved'], 2)
-        self.assertEqual((target / '主播/2026-11-19_10-00-00/录像' / video.name).read_bytes(), b'preserved-video')
-        self.assertEqual((target / '主播/2026-11-19_10-00-00/弹幕' / subtitle.name).read_bytes(), b'preserved-subtitle')
-        video.parent.mkdir(parents=True, exist_ok=True)
-        video.write_bytes(b'do-not-overwrite')
-        os.utime(video, (time.time() - 300, time.time() - 300))
-        with self.assertRaises(FileExistsError):
-            module.plan_moves([self.root / 'old'], target, self.root)

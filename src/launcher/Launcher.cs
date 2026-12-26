@@ -33,6 +33,7 @@ class Launcher {
         }
     }
 
+    // 创建配置目录 Junction，带超时控制与事后目标绝对路径校验。
     static void CreateJunction(string local, string shared) {
         var link = new ProcessStartInfo {
             FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe"),
@@ -45,9 +46,75 @@ class Launcher {
         using (var process = Process.Start(link)) {
             var output = process.StandardOutput.ReadToEndAsync();
             var error = process.StandardError.ReadToEndAsync();
+            if (!process.WaitForExit(10000)) {
+                try { process.Kill(); } catch (InvalidOperationException) { }
+                throw new IOException("创建配置目录连接超时。");
+            }
             process.WaitForExit();
-            if (process.ExitCode != 0 || !Directory.Exists(local))
+            if (process.ExitCode != 0)
                 throw new IOException("无法连接共享配置：" + error.Result + output.Result);
+            // 事后校验：链接必须存在，且解析后的目标绝对路径与共享配置一致。
+            if (!Directory.Exists(local))
+                throw new IOException("配置目录连接创建后不存在：" + local);
+            string resolved;
+            try {
+                resolved = ResolvedDirectory(local);
+            } catch (Exception failure) {
+                throw new IOException("无法核对配置目录连接目标：" + local, failure);
+            }
+            if (!String.Equals(resolved, ResolvedDirectory(shared), StringComparison.OrdinalIgnoreCase))
+                throw new IOException("配置目录连接目标与共享配置不一致：" + local + " -> " + resolved);
+        }
+    }
+
+    static bool TryGetAttributes(string path, out FileAttributes attributes) {
+        try {
+            attributes = File.GetAttributes(path);
+            return true;
+        } catch (FileNotFoundException) { attributes = 0; return false; }
+        catch (DirectoryNotFoundException) { attributes = 0; return false; }
+        catch (IOException) { attributes = 0; return false; }
+    }
+
+    static bool IsReparsePoint(string path) {
+        FileAttributes attributes;
+        return TryGetAttributes(path, out attributes) && (attributes & FileAttributes.ReparsePoint) != 0;
+    }
+
+    // 判断链接解析后的目标是否与 shared 一致；悬空或无法解析时返回 false。
+    static bool JunctionTargetMatches(string link, string shared) {
+        try {
+            return String.Equals(ResolvedDirectory(link), ResolvedDirectory(shared), StringComparison.OrdinalIgnoreCase);
+        } catch (Exception) {
+            return false;
+        }
+    }
+
+    // 仅摘除重解析点壳本身（非递归），绝不穿透删除链接目标目录内容。
+    static void UnlinkReparsePoint(string link) {
+        try {
+            Directory.Delete(link, false);
+            return;
+        } catch (IOException) {
+            // 回退到 cmd rmdir（不带 /s），同样只移除链接本身。
+        } catch (UnauthorizedAccessException) {
+            // 回退到 cmd rmdir（不带 /s），同样只移除链接本身。
+        }
+        var rmdir = new ProcessStartInfo {
+            FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe"),
+            Arguments = "/d /u /v:off /c rmdir \"%DLR_LINK_PATH%\"",
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.Unicode, StandardErrorEncoding = Encoding.Unicode
+        };
+        rmdir.EnvironmentVariables["DLR_LINK_PATH"] = link;
+        using (var process = Process.Start(rmdir)) {
+            if (!process.WaitForExit(10000)) {
+                try { process.Kill(); } catch (InvalidOperationException) { }
+                throw new IOException("移除旧的配置目录连接超时：" + link);
+            }
+            process.WaitForExit();
+            if (process.ExitCode != 0)
+                throw new IOException("无法移除旧的配置目录连接：" + link);
         }
     }
 
@@ -178,7 +245,15 @@ class Launcher {
         CheckLocalDirectory(shared);
         Directory.CreateDirectory(Path.Combine(Root, "download"));
         string backup = null;
-        if (Directory.Exists(local) && (File.GetAttributes(local) & FileAttributes.ReparsePoint) == 0) {
+        bool localExists = Directory.Exists(local);
+        bool localIsLink = IsReparsePoint(local);
+        if (localIsLink) {
+            // 已是 Junction：悬空或目标不匹配时仅摘除链接壳后重建，绝不递归删除目标。
+            if (!JunctionTargetMatches(local, shared)) {
+                UnlinkReparsePoint(local);
+            }
+        } else if (localExists) {
+            // 普通目录：先把缺失的共享配置补齐，再整目录快照备份。
             foreach (string name in SharedFiles) {
                 string source = Path.Combine(local, name);
                 string target = Path.Combine(shared, name);
@@ -200,8 +275,7 @@ class Launcher {
                 throw;
             }
         }
-        if ((File.GetAttributes(local) & FileAttributes.ReparsePoint) == 0 ||
-            !String.Equals(ResolvedDirectory(local), ResolvedDirectory(shared), StringComparison.OrdinalIgnoreCase))
+        if (!IsReparsePoint(local) || !JunctionTargetMatches(local, shared))
             throw new IOException("录制器配置目录未指向公共配置：" + local);
 
         var notices = new List<string>();

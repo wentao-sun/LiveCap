@@ -12,6 +12,7 @@ import re
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
+from urllib.parse import urlsplit
 
 from app import settings
 from app.recorder_core.upstream import spider, stream, utils
@@ -34,6 +35,55 @@ DEFAULT_OVERSEAS_HOSTS = (
 
 _CLEAN_NAME_RE = re.compile(r"[\/\\\:\*\？?\"\<\>\|&#.。,， ~！·\xa0]")
 _VALID_SAVE_TYPES = frozenset(("TS", "MKV", "FLV", "MP4", "MP3音频", "M4A音频", "MP3", "M4A"))
+
+# Windows 保留设备名（不含扩展名形式），带扩展名同样视为保留名。
+_WINDOWS_RESERVED_NAMES = frozenset({
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+})
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
+_MAX_NAME_LENGTH = 80
+
+
+def _split_host_path(url: str) -> tuple[str, str]:
+    """解析 URL 的主机名与路径（归一为小写、去掉末尾斜杠）。"""
+    candidate = url if "://" in url else "https://" + url
+    try:
+        parts = urlsplit(candidate)
+    except ValueError:
+        return "", ""
+    return (parts.hostname or "").lower(), (parts.path or "").strip("/")
+
+
+def _token_matches(record_url: str, token: str) -> bool:
+    """按 host + 路径前缀匹配路由特征，避免域名子串误命中。
+
+    例如 `douyu.com.evil.com` 不会命中 `douyu.com/`；无 www 的 tiktok/yy、
+    https 的 xhslink 短链均可正确路由。
+    """
+    if not token:
+        return False
+    host, path = _split_host_path(record_url)
+    if not host:
+        return token in record_url
+    t_parts = urlsplit(token if "://" in token else "//" + token)
+    token_host = (t_parts.hostname or "").lower()
+    token_path = (t_parts.path or "").strip("/")
+    if not token_host:
+        return token in record_url
+    if host != token_host and not host.endswith("." + token_host):
+        # 无 TLD 的片段（如 live.shopee）按主机前缀匹配，保留历史兼容。
+        if "." not in token_host:
+            return host.startswith(token_host)
+        return False
+    if token_path and path != token_path and not path.startswith(token_path + "/"):
+        return False
+    return True
+
+
+def _route_matches(record_url: str, tokens: tuple[str, ...]) -> bool:
+    return any(_token_matches(record_url, token) for token in tokens)
 
 # 直出型平台：(匹配域名元组, 平台名, config.ini Cookie 键, spider 函数名)
 _DIRECT_ROUTES: tuple[tuple[tuple[str, ...], str, str, str], ...] = (
@@ -73,7 +123,7 @@ _STANDARD_STREAM_ROUTES: tuple[tuple[tuple[str, ...], str, str, str, dict[str, A
     (("www.winktv.co.kr/",), "WinkTV", "winktv_cookie", "get_winktv_stream_data", {"spec": True}),
     (("live.baidu.com/",), "百度直播", "baidu_cookie", "get_baidu_stream_data", {}),
     (("weibo.com/",), "微博直播", "weibo_cookie", "get_weibo_stream_data", {"hls_extra_key": "m3u8_url"}),
-    (("www.twitch.tv/",), "TwitchTV", "twitch_cookie", "get_twitchtv_stream_data", {"spec": True}),
+    (("twitch.tv/",), "TwitchTV", "twitch_cookie", "get_twitchtv_stream_data", {"spec": True}),
     (("showroom-live.com/",), "ShowRoom", "showroom_cookie", "get_showroom_stream_data", {"spec": True}),
     (("live.acfun.cn/", "m.acfun.cn/"), "Acfun", "acfun_cookie", "get_acfun_stream_data", {"url_type": "flv", "flv_extra_key": "url"}),
     (("chzzk.naver.com/",), "CHZZK", "chzzk_cookie", "get_chzzk_stream_data", {"spec": True}),
@@ -182,13 +232,26 @@ def load_recorder_settings() -> RecorderSettings:
     )
 
 
+def safe_path_component(text: str) -> str:
+    """净化文件系统路径组件：去掉 `%`、控制字符、保留设备名、尾点并限长。"""
+    raw = (text or "").strip()
+    cleaned = _CLEAN_NAME_RE.sub("_", raw)
+    cleaned = cleaned.replace("（", "(").replace("）", ")")
+    cleaned = cleaned.replace("%", "")
+    cleaned = _CONTROL_CHAR_RE.sub("", cleaned)
+    cleaned = cleaned.rstrip(". ").strip("_")
+    cleaned = cleaned[:_MAX_NAME_LENGTH].rstrip(". ")
+    if (raw.partition(".")[0].rstrip().upper() in _WINDOWS_RESERVED_NAMES
+            or cleaned.upper() in _WINDOWS_RESERVED_NAMES):
+        cleaned = ("_" + cleaned)[:_MAX_NAME_LENGTH].rstrip(". ")
+    return cleaned or "空白昵称"
+
+
 def clean_anchor_name(text: str, *, strip_emoji: bool = True) -> str:
     """清理主播名或标题中的文件系统非法字符。"""
-    cleaned = _CLEAN_NAME_RE.sub("_", (text or "").strip()).strip("_")
-    cleaned = cleaned.replace("（", "(").replace("）", ")")
     if strip_emoji:
-        cleaned = utils.remove_emojis(cleaned, "_").strip("_")
-    return cleaned or "空白昵称"
+        text = utils.remove_emojis(text or "", "_")
+    return safe_path_component(text)
 
 
 def quality_code(quality_zh: str | None, fallback: str = "原画") -> str:
@@ -252,15 +315,19 @@ async def _probe_kuaishou(url: str, quality: str, proxy: str | None, cfg: Record
 
 async def _probe_huya(url: str, quality: str, proxy: str | None, cfg: RecorderSettings):
     cookie = cfg.cookies.get("虎牙cookie", "")
+    normalized = url.strip().rstrip("/")
+    if "://m.huya.com/" in normalized:
+        normalized = normalized.replace("://m.huya.com/", "://www.huya.com/", 1)
     if quality not in ("OD", "BD", "UHD"):
-        data = await spider.get_huya_stream_data(url=url, proxy_addr=proxy, cookies=cookie)
+        data = await spider.get_huya_stream_data(url=normalized, proxy_addr=proxy, cookies=cookie)
         return await stream.get_huya_stream_url(data, quality)
-    return await spider.get_huya_app_stream_url(url=url, proxy_addr=proxy, cookies=cookie)
+    return await spider.get_huya_app_stream_url(url=normalized, proxy_addr=proxy, cookies=cookie)
 
 
 async def _probe_douyu(url: str, quality: str, proxy: str | None, cfg: RecorderSettings):
     cookie = cfg.cookies.get("斗鱼cookie", "")
-    data = await spider.get_douyu_info_data(url=url, proxy_addr=proxy, cookies=cookie)
+    normalized = url.strip().rstrip("/")
+    data = await spider.get_douyu_info_data(url=normalized, proxy_addr=proxy, cookies=cookie)
     return await stream.get_douyu_stream_url(data, video_quality=quality, cookies=cookie, proxy_addr=proxy)
 
 
@@ -271,7 +338,8 @@ async def _probe_yy(url: str, quality: str, proxy: str | None, cfg: RecorderSett
 
 async def _probe_bilibili(url: str, quality: str, proxy: str | None, cfg: RecorderSettings):
     cookie = cfg.cookies.get("b站cookie", "")
-    data = await spider.get_bilibili_room_info(url=url, proxy_addr=proxy, cookies=cookie)
+    normalized = url.strip().rstrip("/")
+    data = await spider.get_bilibili_room_info(url=normalized, proxy_addr=proxy, cookies=cookie)
     return await stream.get_bilibili_stream_url(data, video_quality=quality, cookies=cookie, proxy_addr=proxy)
 
 
@@ -318,12 +386,12 @@ async def _probe_twitcasting(url: str, quality: str, proxy: str | None, cfg: Rec
 _CustomHandler = Callable[[str, str, str | None, RecorderSettings], Awaitable[dict[str, Any] | None]]
 _CUSTOM_ROUTES: tuple[tuple[tuple[str, ...], str, _CustomHandler], ...] = (
     (("douyin.com/",), "抖音直播", _probe_douyin),
-    (("https://www.tiktok.com/",), "TikTok直播", _probe_tiktok),
+    (("tiktok.com", "www.tiktok.com"), "TikTok直播", _probe_tiktok),
     (("https://live.kuaishou.com/",), "快手直播", _probe_kuaishou),
-    (("https://www.huya.com/",), "虎牙直播", _probe_huya),
-    (("https://www.douyu.com/",), "斗鱼直播", _probe_douyu),
-    (("https://www.yy.com/",), "YY直播", _probe_yy),
-    (("https://live.bilibili.com/",), "B站直播", _probe_bilibili),
+    (("huya.com/",), "虎牙直播", _probe_huya),
+    (("douyu.com/",), "斗鱼直播", _probe_douyu),
+    (("yy.com", "www.yy.com"), "YY直播", _probe_yy),
+    (("live.bilibili.com/",), "B站直播", _probe_bilibili),
     (("sooplive.co.kr/", "sooplive.com/"), "SOOP", _probe_soop),
     (("cc.163.com/",), "网易CC直播", _probe_netease),
     (("www.flextv.co.kr/", "www.ttinglive.com/"), "FlexTV", _probe_flextv),
@@ -351,16 +419,16 @@ async def _probe_async(
 ) -> tuple[str, dict[str, Any] | None]:
     """按声明式路由表匹配平台并异步调用 DouyinLiveRecorder 解析器。"""
     for tokens, name, handler in _CUSTOM_ROUTES:
-        if any(token in record_url for token in tokens):
+        if _route_matches(record_url, tokens):
             return name, await handler(record_url, record_quality, proxy_address, cfg)
 
     for tokens, name, cookie_key, spider_fn in _DIRECT_ROUTES:
-        if any(token in record_url for token in tokens):
+        if _route_matches(record_url, tokens):
             fn = getattr(spider, spider_fn)
             return name, await fn(record_url, proxy_addr=proxy_address, cookies=cfg.cookies.get(cookie_key, ""))
 
     for tokens, name, cookie_key, spider_fn, extra in _STANDARD_STREAM_ROUTES:
-        if any(token in record_url for token in tokens):
+        if _route_matches(record_url, tokens):
             fn = getattr(spider, spider_fn)
             data = await fn(url=record_url, proxy_addr=proxy_address, cookies=cfg.cookies.get(cookie_key, ""))
             return name, await stream.get_stream_url(data, record_quality, **extra)
@@ -385,6 +453,14 @@ def probe_stream(
     """同步探测单个直播间的开播状态与可用流地址。"""
     active_cfg = cfg or load_recorder_settings()
     code = quality_code(quality_zh, active_cfg.default_quality)
+
+    # 用 urlsplit 清理路径末尾斜杠并重组 URL，保留原始 scheme/query。
+    try:
+        _u = record_url.strip()
+        _parts = urlsplit(_u if "://" in _u else "https://" + _u)
+        record_url = _parts._replace(path=_parts.path.rstrip("/")).geturl()
+    except ValueError:
+        pass
     proxy_address = resolve_proxy(record_url, active_cfg)
 
     if ".m3u8" in record_url or ".flv" in record_url:
@@ -400,7 +476,7 @@ def probe_stream(
             proxy_addr=proxy_address,
         )
 
-    if not any(token in record_url for token in _SUPPORTED_TOKENS):
+    if not any(_token_matches(record_url, token) for token in _SUPPORTED_TOKENS):
         return StreamProbeResult(platform="未知平台", url=record_url, error="不支持的直播间地址")
 
     try:
@@ -447,5 +523,5 @@ def probe_stream(
         headers=record_headers(platform, record_url),
         proxy_addr=proxy_address,
         only_flv=platform in ("shopee", "花椒直播"),
-        only_audio=platform in ("猫耳FM直播", "Look直播"),
+        only_audio=platform in ("猫耳FM直播",),
     )

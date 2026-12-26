@@ -1,18 +1,36 @@
 """只保存结构化错误摘要。原始日志、文件路径和登录信息留在原来的来源。"""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
+from urllib.parse import urlsplit
 
 from app.services import safe_io
-from app.services.file_scanner import checked_directory, checked_entry
+from app.services.file_scanner import checked_local_directory, checked_entry
 
 MAX_ALERTS = 100
 _MAX_BYTES = 256 * 1024
 _KEY = re.compile(r"[a-z0-9:-]{1,100}")
 _ID = re.compile(r"[0-9a-f]{32}")
-_ROOM = re.compile(r"https?://(?:www\.)?live\.douyin\.com/(\d{5,20})(?=[/?#]|$)", re.I | re.ASCII)
+_ROOM = re.compile(r"https?://(?:www\.)?live\.douyin\.com/(\d{1,20})(?=[/?#]|$)", re.I | re.ASCII)
+
+# 各弹幕平台允许用于对外展示的主机名（防止伪造域名拼进告警链接）。
+_PUBLIC_ROOM_HOSTS = {
+    "douyin": {"live.douyin.com"},
+    "bilibili": {"live.bilibili.com", "m.live.bilibili.com"},
+    "douyu": {"www.douyu.com", "douyu.com", "m.douyu.com"},
+    "huya": {"www.huya.com", "huya.com", "m.huya.com"},
+    "twitch": {"www.twitch.tv", "twitch.tv", "m.twitch.tv"},
+}
+_PUBLIC_ROOM_TEMPLATES = {
+    "douyin": "https://live.douyin.com/{code}",
+    "bilibili": "https://live.bilibili.com/{code}",
+    "douyu": "https://www.douyu.com/{code}",
+    "huya": "https://www.huya.com/{code}",
+    "twitch": "https://www.twitch.tv/{code}",
+}
 
 TITLES = {
     "recorder-exit": ("录制服务意外退出", "recording", "process"),
@@ -49,9 +67,39 @@ _DIAGNOSTIC_SOURCES = {"stdout": "录制器报错", "danmaku": "弹幕采集内�
                        "system": "本机运行异常", "other": "运行模块报错"}
 
 
+def room_reference(url):
+    """仅在本机状态及告警中使用，第三方平台链接与鉴权参数不写入告警历史。"""
+    from app.services.identity import room_key
+    key = room_key(public_room_url(url) or url)
+    return hashlib.sha256(key.encode()).hexdigest()[:20] if key else None
+
+
 def public_room_url(url):
-    match = _ROOM.match(url) if isinstance(url, str) else None
-    return "https://live.douyin.com/" + match.group(1) if match else None
+    if not isinstance(url, str):
+        return None
+    match = _ROOM.match(url.strip())
+    if match:
+        return "https://live.douyin.com/" + match.group(1)
+    raw = url.strip()
+    if "://" not in raw:
+        return None
+    try:
+        parts = urlsplit(raw)
+    except ValueError:
+        return None
+    host = (parts.hostname or "").lower()
+    from app.services.danmaku.platforms import parse_danmaku_target
+
+    target = parse_danmaku_target(raw)
+    if target is None:
+        return None
+    allowed = _PUBLIC_ROOM_HOSTS.get(target.platform)
+    if not allowed or host not in allowed:
+        return None
+    template = _PUBLIC_ROOM_TEMPLATES.get(target.platform)
+    if not template or not target.room_code:
+        return None
+    return template.format(code=target.room_code)
 
 
 def storage_reason(text):
@@ -121,13 +169,15 @@ def _safe_row(row):
     if (key.startswith("diagnostic:stdout:") and type(growth := row.get("last_growth_at")) in (int, float)
             and 0 < growth <= row["last_ts"]):
         record["last_growth_at"] = growth
+    if isinstance(ref := row.get("room_ref"), str) and re.fullmatch("[0-9a-f]{20}", ref):
+        record["room_ref"] = ref
     if url := public_room_url(row.get("room_url")):
         record["room_url"] = url
     return record
 
 
 def load(path):
-    root = checked_directory(path.parent)
+    root = checked_local_directory(path.parent)
     target = checked_entry(root, path)
     try:
         with target.open("rb") as stream:
@@ -154,8 +204,12 @@ def load(path):
 
 
 def save(path, alerts):
-    root = checked_directory(path.parent)
+    root = checked_local_directory(path.parent)
     target = checked_entry(root, path)
     records = [row for event in alerts
                if event["level"] == "error" and (row := _safe_row(event)) is not None]
+    # 兼容读取旧记录，写盘只保留供本机房间列表匹配的标识。
+    for row in records:
+        if url := row.pop("room_url", None):
+            row["room_ref"] = room_reference(url)
     safe_io.atomic_write(target, json.dumps({"version": 1, "alerts": records}, ensure_ascii=False))

@@ -31,12 +31,4 @@ http.interceptors.response.use(
   }
 )
 
-export const api = {
-  get: (url, params) => http.get(url, { params }),
-  post: (url, data) => http.post(url, data),
-  put: (url, data) => http.put(url, data),
-  patch: (url, data) => http.patch(url, data),
-  delete: (url) => http.delete(url),
-}
-
 export default http

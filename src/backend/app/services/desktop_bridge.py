@@ -139,6 +139,8 @@ class DesktopBridge:
             automation.alert("tray-init", "托盘初始化失败", f"窗口将保持可见，可继续使用录制功能：{exc}", "error")
 
     def show_window(self):
+        if self.window is None:
+            return
         self.window.show()
         self.window.restore()
 
@@ -178,9 +180,13 @@ class DesktopBridge:
                 automation.pause_current()
                 automation.cancel_power()
                 result = safe_stop()
+                archive_pending = result.get("archive_pending")
+                archive_pending_still = (
+                    archive_pending is None or (isinstance(archive_pending, list) and len(archive_pending) > 0)
+                )
                 if (not result.get("ok") or result.get("forced")
                         or result.get("capture_pending") or result.get("capture_error")
-                        or "archive_pending" not in result):
+                        or result.get("archive_error") or archive_pending_still):
                     raise RuntimeError("仍未确认录制器或弹幕采集已停止，请查看消息中心")
                 self.finish_exit()
             except Exception as exc:

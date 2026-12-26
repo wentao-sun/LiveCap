@@ -4,11 +4,42 @@ export const filters = { all: '全部', recording: '正在录制', waiting: '等
 function douyinRoomId(url) {
   return /^https?:\/\/(?:www\.)?live\.douyin\.com\/(\d{5,20})(?=[/?#]|$)/i.exec(url)?.[1]
 }
+function platformRoomKey(value) {
+  try {
+    const url = new URL(value)
+    const host = url.hostname.replace(/^(www|m)\./, '')
+    const parts = url.pathname.split('/').filter(Boolean)
+    if (host === 'live.bilibili.com' && ['h5', 'blanc'].includes(parts[0])) parts.shift()
+    if (host === 'douyu.com' && parts[0] === 'beta') parts.shift()
+    if (!['live.bilibili.com', 'huya.com', 'douyu.com', 'twitch.tv'].includes(host)) return ''
+    const id = (host === 'douyu.com' && url.searchParams.get('rid')) || parts[0]
+    return id && /^[\w.-]+$/.test(id) ? host + '/' + id.toLowerCase() : ''
+  } catch { return '' }
+}
+// 形如 `bilibili:123`、`douyin:xxx` 的会话键（platform:id）不能直接当房间名展示。
+const SESSION_KEY_RE = /^[a-z][a-z0-9_-]*:[A-Za-z0-9_-]+$/i
+
+export function rowLabel(row) {
+  const candidates = [row?.anchor_name, row?.alias, row?.nickname, row?.display_name]
+  for (const value of candidates) {
+    if (typeof value === 'string' && value.trim() && !SESSION_KEY_RE.test(value.trim())) return value.trim()
+  }
+  return row?.url || ''
+}
+
+// 目标房间可能是 URL、后端 room_key 或抖音直播间号；优先按 room_key 精确匹配，保留 URL/ID 回退。
+function sameRoomTarget(row, target) {
+  if (!target) return true
+  if (row.url === target || row.room_key === target || row.room_ref === target) return true
+  const canonical = platformRoomKey(target)
+  if (canonical) return canonical === platformRoomKey(row.url) || canonical === row.room_key
+  const roomId = douyinRoomId(target)
+  return !!roomId && roomId === douyinRoomId(row.url)
+}
 export function matchesRoom(row, filter = 'all', room = '', search = '') {
   const normalize = value => String(value || '').normalize('NFKC').toLowerCase().trim()
   const keyword = normalize(search)
-  const roomId = douyinRoomId(room)
-  const sameRoom = !room || row.url === room || (!!roomId && roomId === douyinRoomId(row.url))
+  const sameRoom = sameRoomTarget(row, room)
   return sameRoom && (filter === 'all' || row.status === filter || (filter === 'attention' && attentionStatuses.includes(row.status)))
     && (!keyword || [row.display_name, row.anchor_name, row.nickname].some(value => normalize(value).includes(keyword)))
 }
@@ -36,6 +67,7 @@ export function powerPreview(input, now = Date.now()) {
 }
 export function messageDestination(item) {
   const key = item.key || ''
+  if (item.room_ref) return {to:{path:'/rooms',query:{room:item.room_ref}},label:'查看对应房间'}
   if (item.room_url) return {to:{path:'/rooms',query:{room:item.room_url}},label:'查看对应房间'}
   if (key.startsWith('power')) return { to: {path:'/automation',hash:'#power'}, label:'查看定时任务' }
   if (key.startsWith('plan') || key.startsWith('schedule')) return {to:{path:'/automation',hash:'#plans'},label:'查看录制计划'}
@@ -61,8 +93,8 @@ export function alertScope(item) {
     monitoring_interrupted:'录制服务和开播监测已中断，录像影响待核对',
     capture_only:'弹幕受影响，录像状态待核对', capture_while_writing:'仅弹幕受影响，告警时录像仍在写入',
     pending_confirmation:'实际影响待核对' }
-  const room = douyinRoomId(item.room_url)
-  return { stage:[category[item.category], stage[item.stage], room && `房间 ${room}`].filter(Boolean).join(' · '),
+  const roomLabel = item.room_key || douyinRoomId(item.room_url) || platformRoomKey(item.room_url) || item.room_ref?.slice(0, 8)
+  return { stage:[category[item.category], stage[item.stage], roomLabel && `房间 ${roomLabel}`].filter(Boolean).join(' · '),
     impact:impact[item.impact] || '' }
 }
 export function messageMatches(item, filter) {

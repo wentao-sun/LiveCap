@@ -74,6 +74,11 @@ class AlertCenter:
                 )
                 if value is not None
             }
+            if room_url:
+                public = alert_history.public_room_url(room_url)
+                if not public:
+                    context["room_ref"] = alert_history.room_reference(room_url)
+                room_url = public
             if key.startswith("diagnostic:stdout:"):
                 context["last_growth_at"] = last_growth_at
             existing = next((a for a in self._alerts if a.get("key") == key and not a.get("resolved")), None)

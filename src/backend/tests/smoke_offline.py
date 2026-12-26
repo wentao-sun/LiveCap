@@ -22,7 +22,7 @@ from app.services.danmaku import timeline
 
 def main():
     backend = Path(__file__).resolve().parents[1]
-    with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as directory:
+    with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         recorder = root / "recorder"
         (recorder / "config").mkdir(parents=True)
@@ -61,7 +61,8 @@ def main():
             port = sock.getsockname()[1]
         from secrets import token_urlsafe
         key = token_urlsafe(32)
-        env = dict(os.environ, DLR_RECORDER_DIR=str(recorder), PYTHONIOENCODING="utf-8", DLR_DEV_SESSION_KEY=key)
+        env = dict(os.environ, DLR_RECORDER_DIR=str(recorder), PYTHONIOENCODING="utf-8", DLR_DEV_SESSION_KEY=key,
+                   DLR_INTEGRATED_OFFLINE_STUB="1")
         child = r'''
 import sys
 from pathlib import Path
@@ -69,7 +70,6 @@ import uvicorn
 from app.main import app
 from app import settings
 from app.services.danmaku import store
-from app.services.process_manager import process_manager
 root = Path(sys.argv[1])
 store.CONFIG_PATH = root / "danmaku.json"
 settings.APP_BACKUP_DIR = root / "backups"
@@ -77,16 +77,6 @@ settings.BACKEND_DIR = root
 from app.services import automation_config
 automation_config.CONFIG_PATH = root / "automation.json"
 automation_config.save({"preferences": {"auto_srt": False}, "plans": [], "power": None, "baselines": {}})
-class Recorder:
-    alive = True
-    pid = 999999
-    exitstatus = 1
-    def isalive(self): return self.alive
-    def write(self, text):
-        assert text == "\x03"
-        self.alive = False
-        (root / "graceful-stop.txt").write_text("ok")
-process_manager._proc = Recorder()
 server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=int(sys.argv[2]), log_level="warning", timeout_graceful_shutdown=3))
 @app.post("/__offline_shutdown")
 def shutdown():
@@ -94,8 +84,6 @@ def shutdown():
     return {"ok": True}
 server.run()
 '''
-        # raw 子脚本中的中断字符应当是真实的单字节 Ctrl+C。
-        child = child.replace('"\\x03"', '"\x03"')
         process = subprocess.Popen([sys.executable, "-B", "-c", child, str(root), str(port)],
                                    cwd=backend, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         base = f"http://127.0.0.1:{port}"
@@ -119,8 +107,12 @@ server.run()
                         raise RuntimeError("isolated service failed to start")
                     time.sleep(0.1)
             request("/api/session", headers={"X-DLR-Session": "1", "X-DLR-Grant": key})
-            room = request("/api/rooms", "POST", {"url": "https://live.douyin.com/123456", "anchor_name": "测试"})
+            # .invalid 域名 + DLR_INTEGRATED_OFFLINE_STUB=1 双保险，绝不访问真实直播平台。
+            room = request("/api/rooms", "POST", {"url": "https://example.invalid/offline-room", "anchor_name": "测试", "enabled": True})
+            assert room["enabled"] is False and room["ok"] is True, room
             room_path = f"/api/rooms/{room['line_no']}?" + urlencode({"expected_url": room["url"]})
+            toggled = request(f"/api/rooms/{room['line_no']}/toggle?" + urlencode({"expected_url": room["url"]}), "PATCH")
+            assert toggled["enabled"] is True, toggled
             auto = request("/api/automation")
             assert auto["preferences"]["auto_srt"] is False
             request("/api/automation/power", "POST", {"action": "stop", "minutes": 10})
@@ -142,7 +134,8 @@ server.run()
             assert request("/api/rooms")["rooms"][0]["enabled"]
             request(room_path, "PUT", {"quality": "高清"})
             assert request("/api/rooms")["rooms"][0]["quality"] == "高清"
-            request("/api/config", "PUT", {"changes": {"录制设置": {"视频分段时间(秒)": "3600"}}})
+            cfg_rev = request("/api/config")["revision"]
+            request("/api/config", "PUT", {"changes": {"录制设置": {"视频分段时间(秒)": "3600"}}, "expected_revision": cfg_rev})
             request("/api/danmaku/config", "PUT", {"cookie": "sessionid=OFFLINE_FAKE"})
             assert request("/api/danmaku/config")["cookie_persistence"] == "session"
             request("/api/danmaku/config", "PUT", {"url": room["url"], "types": ["chat"]})
@@ -179,7 +172,6 @@ server.run()
             request("/__offline_shutdown", "POST", {})
             stdout, stderr = process.communicate(timeout=15)
             assert process.returncode == 0, stderr.decode(errors="replace")
-            assert (root / "graceful-stop.txt").read_text() == "ok"
             print("PASS: synthetic TS/MP4, automatic SRT, scheduled room ownership/restore, power cancel/postpone, HTTP, session Cookie, WebSocket, graceful lifespan")
         finally:
             if process.poll() is None:

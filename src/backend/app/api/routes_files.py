@@ -2,13 +2,13 @@
 """录制文件浏览、打开所在目录与下载接口。"""
 from __future__ import annotations
 
-import subprocess
 import os
 
 from fastapi import APIRouter, HTTPException
 from fastapi import Query
 from starlette.responses import FileResponse
 
+from app.api.routes_process import explorer_open
 from app.services import file_scanner
 from app.services.process_manager import process_manager
 
@@ -35,7 +35,7 @@ def open_current(url: str):
         raise HTTPException(403, str(exc)) from exc
     if not path.is_file():
         raise HTTPException(404, '录像已归档或移除，请刷新')
-    subprocess.Popen(['explorer.exe', f'/select,{path}'])
+    explorer_open(path, select=True)
     return {'ok': True}
 
 
@@ -69,7 +69,7 @@ def open_directory(rel_path: str):
     _, target = _resolve_checked(rel_path)
     if not target.is_dir():
         raise HTTPException(404, '目录不存在')
-    subprocess.Popen(['explorer.exe', str(target)])
+    explorer_open(target)
     return {'ok': True}
 
 
@@ -82,8 +82,8 @@ def library(anchor: str = '', date: str = '', query: str = '', page: int = Query
 @router.post('/play')
 def play(rel_path: str):
     target = _locate(rel_path)
-    if target.suffix.lower() not in file_scanner.MEDIA_EXTENSIONS:
-        raise HTTPException(400, '请选择录像或音频文件')
+    if target.suffix.lower() not in file_scanner.PLAYABLE_EXTENSIONS:
+        raise HTTPException(400, '请选择录像或音频文件，播放列表索引不可直接打开')
     os.startfile(str(target))
     return {'ok': True}
 
@@ -125,7 +125,7 @@ def open_root() -> dict:
     root = file_scanner.checked_save_root()
     if not root.is_dir():
         raise HTTPException(status_code=404, detail="保存目录尚未创建，首次录制时会自动创建")
-    subprocess.Popen(["explorer.exe", str(root)])
+    explorer_open(root)
     return {"ok": True}
 
 
@@ -156,13 +156,15 @@ def location() -> dict:
 def open_folder(rel_path: str) -> dict:
     target = _locate(rel_path)
     # explorer /select 打开父目录并选中该文件；explorer 退出码恒为 1，不据此判断成败
-    subprocess.Popen(["explorer.exe", f"/select,{target}"])
+    explorer_open(target, select=True)
     return {"ok": True}
 
 
 @router.get("/download")
 def download(rel_path: str):
     target = _locate(rel_path)
+    if target.suffix.lower() not in file_scanner.DOWNLOAD_EXTENSIONS:
+        raise HTTPException(400, "该文件类型不允许导出下载")
     return FileResponse(
         target,
         filename=target.name,

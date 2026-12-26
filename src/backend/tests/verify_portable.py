@@ -127,6 +127,7 @@ def main():
         for key in [k for k in env if k.startswith("DLR_") or k in ("PYTHONHOME", "PYTHONPATH")]:
             env.pop(key, None)
         env.update(
+            DLR_RECORDER_DIR=str(target),
             DLR_HOST="127.0.0.1",
             DLR_PORT=str(port),
             DLR_STOP_TIMEOUT="2",
@@ -471,8 +472,9 @@ def main():
             checks['packaged_empty_stop_scope_rejected'] = True
             checks['packaged_stop_receipt_and_empty_run']=True
             a, b = ("https://example.invalid/fixture-a", "https://example.invalid/fixture-b")
-            request("/api/rooms", "POST", {"url": a, "enabled": False})
-            request("/api/rooms", "POST", {"url": b, "enabled": True})
+            # 新约定：POST /api/rooms 无论请求 enabled 传什么都以待命（禁用）落盘。
+            request("/api/rooms", "POST", {"url": a})
+            request("/api/rooms", "POST", {"url": b})
             daily = (target / "config/URL_config.ini").read_bytes()
             revision = request("/api/status")["session_revision"]
             hold_file.write_text("hold", encoding="utf-8")
@@ -486,7 +488,9 @@ def main():
             while not request("/api/status")["running"]:
                 assert time.monotonic() < deadline, "integrated recorder engine did not start"
                 time.sleep(0.15)
-            assert (target / "config/URL_config.ini").read_bytes() == daily
+            # session 启动闭环：选中房间 a 已随写盘持久化为启用，未选中的 b 仍待命。
+            persisted = (target / "config/URL_config.ini").read_text(encoding="utf-8").splitlines()
+            assert a in persisted and "#" + b in persisted
             status_running = request("/api/status")
             assert status_running["engine_mode"] == "integrated"
             active = {r["url"] for r in status_running["rooms"] if r["enabled"]}
@@ -527,7 +531,8 @@ def main():
             while request("/api/status")["running"]:
                 assert time.monotonic() < deadline
                 time.sleep(0.15)
-            assert {r["url"] for r in request("/api/rooms")["rooms"] if r["enabled"]} == {b}
+            # session 停止不回写保存配置：a 保留启动时持久化的启用状态，b 仍待命。
+            assert {r["url"] for r in request("/api/rooms")["rooms"] if r["enabled"]} == {a}
             checks["packaged_session_scope_with_integrated_engine"] = True
             assert not [p for p in target.glob(".录制运行-*") if p != unknown]
             checks["packaged_no_temporary_runtime_copy_created"] = True

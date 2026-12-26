@@ -30,6 +30,7 @@ class _FakeFFmpegProc:
         self.pid = 424242
         self._exit_on_q = exit_on_q
         self._code = code
+        self.returncode = code
         self._done = threading.Event()
         self.stdin_received = bytearray()
         self.terminated = False
@@ -217,6 +218,102 @@ class IntegratedRecorderTests(unittest.TestCase):
                 forced = engine.stop(graceful_only=False, timeout=0.5)
                 self.assertTrue(forced.get("forced") or forced.get("ok"))
                 self.assertFalse(engine.isalive())
+
+    def test_ffmpeg_abnormal_exit_marks_finished_and_requests_quick_recheck(self):
+        room = RoomLine(1, True, "原画", "https://live.douyin.com/30001", "断流主播", False, "https://live.douyin.com/30001")
+        probe = StreamProbeResult(
+            platform="抖音直播", url=room.url, anchor_name="断流主播",
+            is_live=True, record_url="https://stream.invalid/cut.flv",
+        )
+        crashed = _FakeFFmpegProc(exit_on_q=False, code=1)
+        crashed._done.set()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_ffmpeg = root / "ffmpeg.exe"
+            fake_ffmpeg.write_bytes(b"exe")
+            staging = root / "staging"
+            staging.mkdir()
+
+            engine = IntegratedRecorderEngine()
+            from app.recorder_core.engine import _RoomWorker
+            worker = _RoomWorker(key="k1", room=room)
+            with (
+                patch.object(settings, "ffmpeg_executable", return_value=fake_ffmpeg),
+                patch("app.recorder_core.engine.file_scanner.checked_staging_root", return_value=staging),
+                patch("app.recorder_core.engine.subprocess.Popen", return_value=crashed),
+            ):
+                should_quick_recheck = engine._record_live_stream(
+                    worker, room, probe, "断流主播", "原画", RecorderSettings()
+                )
+            self.assertTrue(should_quick_recheck)
+            snap = {row["url"]: row for row in engine.room_snapshot()}
+            self.assertEqual(snap[room.url]["status"], "finished")
+
+    def test_multi_platform_short_and_mobile_urls_are_recognized_consistently(self):
+        from app.recorder_core import platforms as rec_platforms
+
+        for url in (
+            "https://douyu.com/9999",
+            "https://m.douyu.com/9999",
+            "https://huya.com/lpl",
+            "https://m.huya.com/lpl",
+            "https://twitch.tv/shroud",
+            "https://m.live.bilibili.com/21452505",
+        ):
+            self.assertTrue(
+                any(token in url for token in rec_platforms._SUPPORTED_TOKENS),
+                f"录制路由未识别合法链接：{url}",
+            )
+
+    def test_update_room_hot_syncs_metadata_without_toggling_running_engine(self):
+        from app.api.routes_rooms import update_room
+        from app.models.schemas import RoomUpdate
+        from app.services.process_manager import process_manager
+
+        url = "https://live.douyin.com/40001"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            url_ini = root / "URL_config.ini"
+            url_ini.write_text(f"原画,{url},主播: 旧名\n", encoding="utf-8")
+            fake_proc = _FakeFFmpegProc(exit_on_q=True)
+
+            def fake_probe(u, quality, cfg):
+                return StreamProbeResult(
+                    platform="抖音直播", url=u, anchor_name="旧名",
+                    is_live=True, record_url="https://stream.invalid/live.flv",
+                )
+
+            fake_ffmpeg = root / "ffmpeg.exe"
+            fake_ffmpeg.write_bytes(b"exe")
+            staging = root / "staging"
+            staging.mkdir()
+            engine = IntegratedRecorderEngine(probe_fn=fake_probe)
+            try:
+                with (
+                    patch.object(settings, "URL_CONFIG_INI", url_ini),
+                    patch.object(settings, "APP_BACKUP_DIR", root / "backups"),
+                    patch.object(settings, "ffmpeg_executable", return_value=fake_ffmpeg),
+                    patch("app.recorder_core.engine.file_scanner.checked_staging_root", return_value=staging),
+                    patch("app.recorder_core.engine.load_recorder_settings", return_value=RecorderSettings(delay_seconds=60)),
+                    patch("app.recorder_core.engine.subprocess.Popen", return_value=fake_proc),
+                    patch.object(process_manager, "_proc", engine),
+                    patch.object(process_manager, "session_rooms", None),
+                ):
+                    room = RoomLine(1, True, "原画", url, "旧名", False, f"原画,{url},主播: 旧名")
+                    engine.start([room])
+                    deadline = time.monotonic() + 5
+                    while time.monotonic() < deadline and not engine.active_ffmpeg_pids():
+                        time.sleep(0.05)
+
+                    # 运行中修改画质与备注（甚至保存态 enabled=False），仅热更新元数据而不强行停录
+                    update_room(1, RoomUpdate(quality="高清", anchor_name="新名", enabled=False), url)
+                    worker = next(iter(engine._workers.values()))
+                    self.assertEqual(worker.room.quality, "高清")
+                    self.assertEqual(worker.room.anchor_name, "新名")
+                    self.assertFalse(worker.stop_event.is_set())
+            finally:
+                engine.stop(graceful_only=False, timeout=2)
 
 
 if __name__ == "__main__":

@@ -184,9 +184,10 @@ def snapshot(at=None):
     capture_options = capture_config["rooms"]
     config_error = capture_config.get("config_error", "")
     states, owners = match_recorder_rooms(configured, raw.get('rooms', []), dm, process_manager.runtime_room_aliases())
+    from app.services.alert_history import room_reference
     files_by_room = defaultdict(list)
     for item in recording_activity.sample(raw.get('start_time'), raw['running']):
-        candidates = owners.get(item['alias_key'], ())
+        candidates = (item['room_key'],) if item.get('room_key') else owners.get(item['alias_key'], ())
         if len(candidates) == 1:
             files_by_room[next(iter(candidates))].append(item)
     plans_by_room = defaultdict(list)
@@ -196,6 +197,11 @@ def snapshot(at=None):
     result = []
     saved = {r.url: r.enabled for r in configured}
     effective = process_manager.effective_rooms(configured, {url for p in plans for url in p['urls'] if url not in held} | releasing) if raw['running'] else configured
+    active_monitoring_getter = getattr(process_manager, "active_monitoring_keys", None)
+    if callable(active_monitoring_getter):
+        active_monitoring = set(active_monitoring_getter())
+    else:
+        active_monitoring = None
     for room in effective:
         key = room_key(room.url)
         chat, state = dict(dm.get(key, {})), states.get(key, {})
@@ -258,10 +264,12 @@ def snapshot(at=None):
             status == "paused" and now - last_growth >= WRITE_STALL_SECONDS
             and not confirmed_live_after_growth(last_growth, live_verified_at, now)
         )
-        result.append({'line_no': room.line_no, 'url': room.url, 'room_key': key,
+        result.append({'line_no': room.line_no, 'url': room.url, 'room_key': key, 'room_ref': room_reference(room.url),
                        'display_name': name,
                        'anchor_name': room.anchor_name, 'nickname': chat.get('nickname') or state.get('display_name'),
                        'enabled': room.enabled, 'saved_enabled': saved[room.url], 'quality': room.quality,
+                       'monitoring_active': (key in active_monitoring) if active_monitoring is not None
+                                            else bool(raw['running'] and room.enabled),
                        'status': status, 'live_state': live, 'recorder_state': recorder_status,
                        'confirmed_at': display_confirmed, 'current_file': current,
                        'live_verified_at': live_verified_at, 'write_live_recheck': write_live_recheck,

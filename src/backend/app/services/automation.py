@@ -81,7 +81,16 @@ class AutomationService:
     def _load_config(*, recovering=False):
         data = config.load(require_file=recovering)
         power = data.get("power")
-        if power and (
+        if power and power["state"] == "unconfirmed":
+            # 上次关机请求超时未被系统确认：启动恢复时安全归置为终态，
+            # 绝不补执行关机/退出，仅告警提示用户重新设置。
+            power.update(
+                state="cancelled",
+                message="上次关机请求未能在时限内确认完成；本次启动已取消该任务，请重新设置。",
+            )
+            data["_recovered_unconfirmed"] = True
+            config.save(data)
+        elif power and (
             power["state"] in ("stopping", "countdown", *SYSTEM_REQUEST_STATES)
             or power["state"] == "waiting" and (
                 recovering or power["at"] <= time.time() or power["action"] != "stop"
@@ -99,6 +108,13 @@ class AutomationService:
         except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
             self._data = config.defaults()
             self._config_error = self._config_error_message
+        if self._data.pop("_recovered_unconfirmed", False):
+            self.alert(
+                "power-unconfirmed-recovered",
+                "上次关机任务已取消",
+                "上次关机请求未能在时限内确认完成，本次启动未补执行关机或退出，请核对系统状态后重新设置。",
+                "warning",
+            )
 
     def _require_config(self):
         self._ensure_loaded()
@@ -124,7 +140,15 @@ class AutomationService:
                     held = monitored & managed
             except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError) as exc:
                 raise ValueError(self._config_error) from exc
+            recovered_unconfirmed = data.pop("_recovered_unconfirmed", False)
             self._data = data
+            if recovered_unconfirmed:
+                self.alert(
+                    "power-unconfirmed-recovered",
+                    "上次关机任务已取消",
+                    "上次关机请求未能在时限内确认完成，本次启动未补执行关机或退出，请核对系统状态后重新设置。",
+                    "warning",
+                )
             self._recovery_holds = held
             self._recovery_process = (recorder.get("pid"), recorder.get("start_time"))
             self._config_error = ""
@@ -229,8 +253,22 @@ class AutomationService:
             raise ValueError("接管未完成，手动监测已保留；请重新预览并重试") from exc
         return effective, ended
 
+    _POWER_ACTIVE_STATES = ("stopping", "countdown", "executing", "submitted", "ending")
+
+    def _active_power_windows(self) -> set[str]:
+        """按当前活跃电源任务记录动态取回其压制的计划时段（不依赖共享 _suppressed 残留）。"""
+        power = self._data.get("power")
+        if not power or power.get("state") not in self._POWER_ACTIVE_STATES:
+            return set()
+        return {window for window in power.get("paused_windows", ()) if isinstance(window, str)}
+
     def _paused_windows(self, at):
-        return self._suppressed | {window for window, end in self._data.get("plan_pauses", {}).items() if end > at}
+        persisted = {window for window, end in self._data.get("plan_pauses", {}).items() if end > at}
+        return self._suppressed | persisted | self._active_power_windows()
+
+    def _release_power_windows(self, windows) -> None:
+        """取消/延后/失败时只释放本次电源任务压制的时段，避免在 _suppressed 残留。"""
+        self._suppressed.difference_update(windows or ())
 
     def _commit(self, data):
         self._require_config()
@@ -878,7 +916,8 @@ class AutomationService:
                 category = {"stdout": "recording", "recorder_core": "recording",
                             "danmaku": "danmaku", "layout": "archive"}.get(source, "system")
                 source_code = "stdout" if is_recorder_source else (source if source in ("danmaku", "layout", "system") else "other")
-                url = alert_history.public_room_url(event["data"].get("room_url") or event["data"].get("url"))
+                raw_url = event["data"].get("room_url") or event["data"].get("url")
+                url = alert_history.public_room_url(raw_url) or alert_history.room_reference(raw_url)
                 detail = " ".join(event["text"].split())
                 fingerprint = hashlib.sha256(f"{event['data'].get('rule')}|{url}|{detail}".encode()).hexdigest()[:20]
                 message, reason, growth = event["text"], None, None
@@ -887,13 +926,13 @@ class AutomationService:
                     if url and state is None and process_manager.is_running():
                         state = poll_snapshot()
                     if url and state and not state["recorder_exit"]:
-                        matches = [room for room in state["rooms"] if alert_history.public_room_url(room["url"]) == url]
+                        matches = [room for room in state["rooms"] if (alert_history.public_room_url(room["url"]) or alert_history.room_reference(room["url"])) == url]
                         if len(matches) == 1:
                             candidate = (matches[0].get("current_file") or {}).get("last_growth_at")
                             if candidate and 0 < candidate <= event["ts"]:
                                 growth = candidate
                     message = alert_history.diagnostic_message(reason, growth)
-                self.alert(f"diagnostic:{source_code}:{fingerprint}", title, message, "error", room_url=url,
+                self.alert(f"diagnostic:{source_code}:{fingerprint}", title, message, "error", room_url=raw_url,
                            category=category, stage="diagnostic", impact="pending_confirmation", reason=reason,
                            occurred_at=event["ts"], last_growth_at=growth)
         self._monitor_capture_storage(danmaku_manager.status()["rooms"])
@@ -907,7 +946,7 @@ class AutomationService:
 
     @staticmethod
     def room_alert_suffix(url):
-        reference = alert_history.public_room_url(url) or url or ""
+        reference = alert_history.public_room_url(url) or alert_history.room_reference(url) or ""
         return hashlib.sha256(reference.encode()).hexdigest()[:16] if reference else "unknown-room"
 
     def capture_alert_impact(self, url):
@@ -943,7 +982,6 @@ class AutomationService:
             reason = alert_history.storage_reason(event.text)
             count = data.get("occurrences", 1)
             if data["rule"] == "storage_error":
-                url = alert_history.public_room_url(url)
                 key = f"recording-storage:{reason}:{self.room_alert_suffix(url)}"
                 self.alert(key, "录像文件写入异常", event.text, "error", room_url=url, reason=reason,
                            impact="recording_at_risk", occurrences=count, occurred_at=event.ts)

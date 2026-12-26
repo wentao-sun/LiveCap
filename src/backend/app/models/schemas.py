@@ -9,7 +9,7 @@ class RoomIn(BaseModel):
     url: str
     quality: str = ""
     anchor_name: str = ""
-    enabled: bool = True
+    enabled: bool = False
     default_danmaku: bool = False
 
 

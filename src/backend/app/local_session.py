@@ -1,4 +1,5 @@
 """Protect the loopback API shared by the desktop window and the browser."""
+from collections import OrderedDict
 from hmac import compare_digest
 from ipaddress import ip_address
 import os
@@ -18,7 +19,7 @@ SESSION_HEADER = "X-DLR-Session"
 GRANT_HEADER = "X-DLR-Grant"
 _desktop_key = None
 _grants = {}
-_sessions = {}
+_sessions: OrderedDict[str, float] = OrderedDict()
 _lock = Lock()
 _loopback_hosts = {"127.0.0.1", "localhost", "::1"}
 _dev_origins = {"http://127.0.0.1:5173", "http://localhost:5173"}
@@ -45,7 +46,11 @@ def issue_grant():
 
 def _is_authorized(token):
     with _lock:
-        return _sessions.get(token, 0) > time.monotonic()
+        expiry = _sessions.get(token)
+        if expiry is None or expiry <= time.monotonic():
+            return False
+        _sessions.move_to_end(token)
+        return True
 
 
 def _local_request(connection: HTTPConnection) -> bool:
@@ -114,8 +119,8 @@ def open_session(request: Request, response: Response) -> dict:
         for key, expiry in list(_sessions.items()):
             if expiry <= now:
                 del _sessions[key]
-        if len(_sessions) >= 128:
-            del _sessions[next(iter(_sessions))]
+        while len(_sessions) >= 128:
+            _sessions.popitem(last=False)
         token = token_urlsafe(32)
         _sessions[token] = now + 86400
     response.set_cookie(COOKIE, token, httponly=True, samesite="strict", path="/api")

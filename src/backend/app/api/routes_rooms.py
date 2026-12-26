@@ -2,12 +2,13 @@
 """房间管理接口。"""
 from __future__ import annotations
 
+from dataclasses import replace
 from fastapi import APIRouter, HTTPException
 
 from app import settings
 from app.models.schemas import RoomIn, RoomUpdate
 from app.services import safe_io, url_config
-from app.services.identity import room_key
+from app.services.identity import room_key, same_room
 from app.services.url_config import RoomLine, build_line, load
 from pydantic import BaseModel, Field
 from typing import Literal
@@ -19,7 +20,7 @@ router = APIRouter(prefix="/api/rooms", tags=["rooms"])
 class ControlIn(BaseModel):
     urls: list[str] = Field(min_length=1, max_length=200)
     action: Literal['start', 'stop']
-    expected_revision: str | None = Field(default=None,max_length=64)
+    expected_revision: str = Field(min_length=1, max_length=64)
     scope: Literal["saved", "session"] = "saved"
 
 
@@ -48,7 +49,7 @@ def control_rooms(payload: ControlIn):
         with safe_io.file_lock(settings.URL_CONFIG_INI):
             rooms = load(settings.URL_CONFIG_INI)
             revision = process_manager.session_revision(rooms) if payload.scope == "session" else url_config.revision(rooms)
-            if payload.expected_revision is not None and payload.expected_revision != revision:
+            if payload.expected_revision != revision:
                 raise HTTPException(409,'房间状态或名称已变化，请刷新并重新确认')
             if not selected <= {r.url for r in rooms if r.url and not r.is_comment}:
                 raise HTTPException(400, '房间列表已变更，请刷新后重试')
@@ -57,6 +58,12 @@ def control_rooms(payload: ControlIn):
             previous = process_manager.session_rooms
             ended = {}
             if payload.scope == "session":
+                if starting:
+                    # 写盘阶段：仅把选中房间持久化为启用，未选中房间的启用状态不动。
+                    for room in rooms:
+                        if room.url in selected and not room.is_comment:
+                            room.enabled = True
+                    _persist(rooms)
                 current = {r.url for r in process_manager.effective_rooms(rooms, managed_urls)
                            if running and r.url and r.enabled and not r.is_comment and r.url not in managed_urls}
                 process_manager.session_rooms = frozenset(current | selected if starting else current - selected)
@@ -162,35 +169,42 @@ def list_rooms() -> dict:
 
 
 @router.post("")
-@safe_io.serialized(lambda: settings.URL_CONFIG_INI)
 def add_room(payload: RoomIn) -> dict:
+    from app.api import routes_process
     _validate(payload.quality, payload.url, payload.anchor_name)
-    rooms = load(settings.URL_CONFIG_INI)
-    new_room = RoomLine(
-        line_no=len(rooms) + 1,
-        enabled=payload.enabled,
-        quality=payload.quality,
-        url=payload.url.strip(),
-        anchor_name=payload.anchor_name.strip(),
-        is_blank=False,
-        raw="",
-    )
-    rooms.append(new_room)
-    _persist(rooms)
-    result = _room_dict(new_room)
-    if payload.default_danmaku:
-        from app.services.danmaku import store
-        from app.services.danmaku.platforms import is_danmaku_supported
-        from app.services.log_bus import log_bus
-        if is_danmaku_supported(new_room.url):
-            try:
-                result["danmaku_default"] = store.set_default_or_defer(new_room.url)
-            except (OSError, ValueError):
-                result["danmaku_default"] = "error"
-                log_bus.emit("直播间已保存，无法登记默认弹幕设置，可从房间设置重试",
-                             level="warning", source="danmaku")
-        else:
-            result["danmaku_default"] = "unsupported"
+    url = payload.url.strip()
+    with routes_process._control_lock:
+        with safe_io.file_lock(settings.URL_CONFIG_INI):
+            rooms = load(settings.URL_CONFIG_INI)
+            for existing in rooms:
+                if existing.url and not existing.is_comment and same_room(existing.url, url):
+                    raise HTTPException(409, "该直播间已存在，未重复写入配置")
+            new_room = RoomLine(
+                line_no=len(rooms) + 1,
+                enabled=False,
+                quality=payload.quality,
+                url=url,
+                anchor_name=payload.anchor_name.strip(),
+                is_blank=False,
+                raw="",
+            )
+            rooms.append(new_room)
+            _persist(rooms)
+        result = _room_dict(new_room)
+        if payload.default_danmaku:
+            from app.services.danmaku import store
+            from app.services.danmaku.platforms import is_danmaku_supported
+            from app.services.log_bus import log_bus
+            if is_danmaku_supported(new_room.url):
+                try:
+                    result["danmaku_default"] = store.set_default_or_defer(new_room.url)
+                except (OSError, ValueError):
+                    result["danmaku_default"] = "error"
+                    log_bus.emit("直播间已保存，无法登记默认弹幕设置，可从房间设置重试",
+                                 level="warning", source="danmaku")
+            else:
+                result["danmaku_default"] = "unsupported"
+        result["ok"] = True
     return result
 
 
@@ -214,7 +228,16 @@ def update_room(line_no: int, payload: RoomUpdate, expected_url: str) -> dict:
                 row = next((r for r in snapshot()["rooms"] if r["url"] == target.url), None)
                 if row is None or row["enabled"] or row["status"] == "stopping":
                     raise HTTPException(409, "请先停止该房间并等待录制收尾，再修改地址")
-        return _apply_room_update(rooms, target, payload)
+        previous_enabled = target.enabled
+        result = _apply_room_update(rooms, target, payload)
+        if process_manager.is_running():
+            # 运行中编辑仅热更新画质/备注元数据，不绕过 /api/rooms/control 隐式启停监测
+            runtime_rooms = [
+                replace(r, enabled=previous_enabled) if r is target else r
+                for r in rooms
+            ]
+            process_manager.sync_runtime(process_manager.effective_rooms(runtime_rooms))
+        return result
 
 
 def _apply_room_update(rooms, target, payload):
@@ -259,10 +282,22 @@ def delete_room(line_no: int, expected_url: str) -> dict:
 
 
 @router.patch("/{line_no}/toggle")
-@safe_io.serialized(lambda: settings.URL_CONFIG_INI)
 def toggle_room(line_no: int, expected_url: str) -> dict:
-    rooms = load(settings.URL_CONFIG_INI)
-    target = _find(rooms, line_no, expected_url)
-    target.enabled = not target.enabled
-    _persist(rooms)
-    return _room_dict(target)
+    from app.api import routes_process
+    from app.services.automation import automation
+    from app.services.process_manager import process_manager
+    with routes_process._control_lock, automation.schedule_lock, safe_io.file_lock(settings.URL_CONFIG_INI):
+        rooms = load(settings.URL_CONFIG_INI)
+        target = _find(rooms, line_no, expected_url)
+        scheduling = automation.snapshot()
+        releasing = set(scheduling.get("release_pending_urls", ()))
+        if target.url in releasing:
+            raise HTTPException(409, "计划正在恢复房间的日常设置，请刷新后重试")
+        managed = {room_key(u) for u in automation.managed_urls()}
+        if room_key(target.url) in managed:
+            raise HTTPException(409, "所选房间由计划管理，请在定时任务中调整")
+        target.enabled = not target.enabled
+        _persist(rooms)
+        if process_manager.is_running():
+            process_manager.sync_runtime(process_manager.effective_rooms(rooms, managed))
+        return _room_dict(target)

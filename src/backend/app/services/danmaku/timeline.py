@@ -392,7 +392,13 @@ def find_jsonls(anchor: str, date_str: str, aliases: tuple[str, ...] = (), *,
     for candidate in candidates:
         checked_entry(root, candidate)
         meta = metadata(candidate)
-        metadata_names = {name_key(v) for v in (candidate.parent.name, meta.get('name'), meta.get('alias'), meta.get('web_rid')) if name_key(v)}
+        name_candidates = [meta.get('name'), meta.get('alias'), meta.get('web_rid')]
+        # 父目录本身是“弹幕”根目录时，目录名是噪声，不作为主播名候选。
+        if candidate.parent.name != "弹幕":
+            name_candidates.insert(0, candidate.parent.name)
+        elif candidate.parent.parent != root and not any(name_candidates) and not meta.get("url"):
+            name_candidates.append(candidate.parent.parent.name)
+        metadata_names = {name_key(v) for v in name_candidates if name_key(v)}
         candidate_key = room_key(meta.get('url', ''))
         if bound_room:
             matched = candidate_key == bound_room

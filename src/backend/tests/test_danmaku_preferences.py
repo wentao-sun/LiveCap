@@ -428,3 +428,105 @@ class DanmakuPreferencesTests(unittest.TestCase):
         self.assertFalse(store.room_options(address(2))["enabled"])
         self.assertNotIn(address(3), store.load_config()["rooms"])
         self.assertFalse(store._pending_defaults())
+
+    def test_integrated_engine_live_state_triggers_follow_danmaku_without_parser(self):
+        from app.recorder_core.engine import IntegratedRecorderEngine
+        from app.services.recording_layout import RecordingLayout
+
+        manager = DanmakuManager()
+        url = address(0)
+        store.update_room(url, enabled=True, mode="follow", types=["chat"])
+        now = time.time()
+        engine = IntegratedRecorderEngine()
+        engine._running = True
+        engine._states["room0"] = {
+            "name": "引擎主播",
+            "display_name": "引擎主播",
+            "status": "recording",
+            "url": url,
+            "confirmed_at": now,
+            "live_checked_at": now,
+            "state_since": now,
+        }
+        with (patch.object(process_manager, "_proc", engine),
+              patch.object(process_manager, "_start_time", now - 10),
+              patch.object(process_manager, "_monitoring", {}),
+              patch.object(process_manager, "session_rooms", None),
+              patch.object(process_manager.parser, "room_snapshot", return_value=[]),
+              patch.object(manager, "_ensure_align_thread"),
+              patch.object(manager, "_connection_loop"),
+              patch("app.services.danmaku.manager.DanmakuClient"),
+              patch("app.services.recording_activity.recording_activity.sample", return_value=[])):
+            # 1. 即使旧 parser 状态为空，跟随弹幕也必须能由内置引擎一手状态拉起
+            manager.reconcile_follow()
+            self.assertIn("100000", manager.sessions)
+            self.assertEqual(manager.sessions["100000"].mode, "follow")
+
+            # 2. RecordingLayout._videos() 也必须能从内置引擎获取主播名归属映射
+            layout = RecordingLayout()
+            save_root = self.root / "downloads"
+            staging_root = self.root / ".录制缓存" / "downloads"
+            save_root.mkdir(parents=True, exist_ok=True)
+            staging_root.mkdir(parents=True, exist_ok=True)
+            with (patch("app.services.file_scanner.get_save_root", return_value=save_root),
+                  patch("app.services.file_scanner.checked_staging_root", return_value=staging_root),
+                  patch("app.services.file_scanner.recording_files", return_value=[])):
+                layout._videos()
+                self.assertIn("引擎主播", layout._owners)
+
+    def test_long_recording_over_300s_with_active_file_growth_allows_follow_start(self):
+        from app.recorder_core.engine import IntegratedRecorderEngine
+        from app.services.identity import name_key
+
+        manager = DanmakuManager()
+        url = address(0)
+        self.urls.write_text(f"{url},主播: 长录主播\n", encoding="utf-8")
+        store.update_room(url, enabled=True, mode="follow", types=["chat"])
+        now = time.time()
+        engine = IntegratedRecorderEngine()
+        engine._running = True
+        engine._states["room0"] = {
+            "name": "长录主播",
+            "display_name": "长录主播",
+            "status": "recording",
+            "url": url,
+            "confirmed_at": now - 600,
+            "live_checked_at": now - 600,
+            "state_since": now - 600,
+        }
+        active_sample = [{"alias_key": name_key("长录主播"), "writing": True}]
+        with (patch.object(process_manager, "_proc", engine),
+              patch.object(process_manager, "_start_time", now - 610),
+              patch.object(process_manager, "_monitoring", {}),
+              patch.object(process_manager, "session_rooms", None),
+              patch.object(process_manager.parser, "room_snapshot", return_value=[]),
+              patch.object(manager, "_ensure_align_thread"),
+              patch.object(manager, "_connection_loop"),
+              patch("app.services.danmaku.manager.DanmakuClient"),
+              patch("app.services.recording_activity.recording_activity.sample", return_value=active_sample) as sample_mock):
+            # 录制超过 300s 但仍在持续写盘，允许中途启动跟随弹幕
+            manager.reconcile_follow()
+            self.assertIn("100000", manager.sessions)
+
+            # 模拟未写入且超过 300s：先清掉现有会话再验证不会误启动
+            manager.sessions.clear()
+            sample_mock.return_value = [{"alias_key": name_key("长录主播"), "writing": False}]
+            manager.reconcile_follow()
+            self.assertNotIn("100000", manager.sessions)
+
+    def test_migration_imports_all_supported_danmaku_platforms(self):
+        urls = [
+            "https://live.douyin.com/100000",
+            "https://live.bilibili.com/21452505",
+            "https://www.douyu.com/9999",
+            "https://www.huya.com/lpl",
+            "https://www.twitch.tv/shroud",
+        ]
+        old = self.config("v3.5.0", {
+            u: {"enabled": True, "mode": "follow", "types": ["chat", "gift"]} for u in urls
+        })
+        self.config("v3.5.1", {})
+        imported, skipped, independent = import_missing_preferences([old], urls)
+        self.assertEqual((imported, skipped, independent), (5, 0, 0))
+        for u in urls:
+            self.assertEqual(store.room_options(u), {"enabled": True, "mode": "follow", "types": ["chat", "gift"]})

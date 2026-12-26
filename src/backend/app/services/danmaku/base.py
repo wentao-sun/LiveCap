@@ -334,9 +334,9 @@ class BaseDanmakuClient:
         etype = event.get("type", "")
         if etype in LIVE_EVENT_TYPES:
             self._last_event_at = time.time()
-            if self._live_state != "offline":
-                self._live_state = "live"
-                self._set_state("live")
+            # 同一会话内允许从下播状态恢复：后续直播帧到达时重新置为 live，避免卡死在 offline。
+            self._live_state = "live"
+            self._set_state("live")
         elif etype == "control":
             self._live_state = "offline"
             self._set_state("offline")

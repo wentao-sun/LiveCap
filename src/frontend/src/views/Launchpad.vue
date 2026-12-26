@@ -34,7 +34,7 @@ import {
   systemRequestStates,
 } from '../state/automation'
 import { roomDotClass, roomLiveLabel, statusType } from '../state/roomStatus'
-import { attentionStatuses, matchesRoom, planHint, powerPreview } from '../state/workflows.mjs'
+import { attentionStatuses, matchesRoom, planHint, powerPreview, rowLabel } from '../state/workflows.mjs'
 import { formatDateTime, formatDiskGb, formatMegabytes, formatShortDateTime, formatTime } from '../utils/format'
 
 const route = useRoute()
@@ -155,7 +155,7 @@ const powerTitle = computed(() => {
 
 const fileSize = formatMegabytes
 const fileTime = formatTime
-const roomNameByUrl = (url) => rooms.value.find((r) => r.url === url)?.display_name || url
+const roomNameByUrl = (url) => rowLabel(rooms.value.find((r) => r.url === url)) || url
 
 function applyPreset(minutes) {
   powerInput.mode = 'delay'
@@ -544,7 +544,7 @@ onUnmounted(() => clearInterval(clockTimer))
           <div class="tile-top">
             <button type="button" class="tile-title" @click="goRoom(row)">
               <span class="status-dot" :class="dotClass(row)" aria-hidden="true" />
-              <span class="tile-name">{{ row.display_name }}</span>
+              <span class="tile-name">{{ rowLabel(row) }}</span>
             </button>
             <div class="tile-switch">
               <el-button v-if="row.plan_release_pending" size="small" disabled>恢复中</el-button>
@@ -553,7 +553,7 @@ onUnmounted(() => clearInterval(clockTimer))
                 :model-value="isRowActive(row)"
                 :loading="isRowBusy(row.url) || Boolean(stopStates[row.url]) || row.status === 'stopping'"
                 :disabled="serviceLocked || isRowBusy(row.url) || row.status === 'stopping' || Boolean(stopStates[row.url])"
-                :aria-label="`${row.display_name} 录制开关`"
+                :aria-label="`${rowLabel(row)} 录制开关`"
                 @change="(val) => controlRooms([row], val ? 'start' : 'stop')"
               />
               <el-button

@@ -56,7 +56,7 @@ async def lifespan(app: FastAPI):
 
 
 APP_NAME = "影幕录播"
-APP_VERSION = "3.5.0"
+APP_VERSION = "3.5.2"
 
 
 def _resolve_app_version(default: str) -> str:
@@ -106,30 +106,31 @@ def _error_log_path() -> Path:
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
     """把未捕获异常落盘并把原因回给前端，避免只看到 "status code 500"。"""
+    # 日志与总线消息先过统一脱敏，避免 Cookie、密钥、URL、用户名随异常栈外泄。
+    from app.services.diagnostics import sanitize_text
+
     stamp = time.strftime("%Y-%m-%d %H:%M:%S")
-    detail = f"{type(exc).__name__}: {exc}"
+    detail = sanitize_text(f"{type(exc).__name__}: {exc}")
+    trace_text = sanitize_text(
+        "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    )
+    safe_path = sanitize_text(request.url.path)
     try:
         with open(_error_log_path(), "a", encoding="utf-8") as handle:
-            handle.write(f"\n[{stamp}] {request.method} {request.url.path}\n")
-            handle.write(
-                "".join(
-                    traceback.format_exception(
-                        type(exc), exc, exc.__traceback__
-                    )
-                )
-            )
+            handle.write(f"\n[{stamp}] {request.method} {safe_path}\n")
+            handle.write(trace_text)
     except OSError:
         pass
     try:
         log_bus.emit(
-            f"接口异常 {request.url.path}：{detail}",
+            f"接口异常 {safe_path}：{detail}",
             level="error",
             source="system",
         )
     except Exception:
         pass
     if isinstance(exc, PermissionError):
-        detail = f"没有访问权限：{exc}"
+        detail = f"没有访问权限：{sanitize_text(str(exc))}"
     return JSONResponse(status_code=500, content={"detail": detail})
 
 
@@ -171,7 +172,7 @@ def frontend_response(full_path: str):
     if full_path == "api" or full_path.startswith("api/"):
         raise HTTPException(status_code=404, detail="接口不存在")
     # Vite emits these files at the root and the remaining assets under /assets.
-    filename = full_path if full_path in ("favicon.svg", "icons.svg") else "index.html"
+    filename = full_path if full_path in ("favicon.svg", "icons.svg", "recorder-icon.png") else "index.html"
     root = settings.FRONTEND_DIST.resolve()
     candidate = (root / filename).resolve()
     if not candidate.is_relative_to(root) or not candidate.is_file():

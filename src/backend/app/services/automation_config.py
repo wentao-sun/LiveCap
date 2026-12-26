@@ -104,7 +104,7 @@ def load(*, require_file=False) -> dict:
     data.setdefault("power", None)
     power = data["power"]
     power_states = ("waiting", "needs_confirmation", "stopping", "countdown", "executing",
-                    "submitted", "ending", "completed", "failed", "cancelled")
+                    "submitted", "ending", "completed", "failed", "cancelled", "unconfirmed")
     if power is not None and (not isinstance(power, dict) or
             not isinstance(power.get("id"), str) or not power["id"] or
             power.get("action") not in ("stop", "exit", "shutdown") or power.get("state") not in power_states or

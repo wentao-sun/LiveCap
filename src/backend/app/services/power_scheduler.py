@@ -64,6 +64,7 @@ def cancel_power(service) -> None:
         service._commit(data)
         service._countdown_mono = None
         if power:
+            service._release_power_windows(power.get("paused_windows", ()))
             append_diagnostic(
                 "power-history",
                 {"plan": power["id"], "action": power["action"], "stage": "cancelled"},
@@ -81,9 +82,11 @@ def postpone_power(service) -> None:
             at=max(power["at"], time.time()) + 1800,
             state="needs_confirmation",
             message="执行时间已变更，请预览新时间的影响并重新确认",
+            paused_windows=[],
         )
         service._commit(data)
         service._countdown_mono = None
+        service._release_power_windows(power.get("paused_windows", ()))
 
 
 def update_power(service, plan_id: str, **changes) -> bool:
@@ -153,7 +156,9 @@ def finish_power_stop(service, pid: str, action: str, result: dict) -> None:
 
 
 def fail_power_stop(service, pid: str, exc) -> None:
+    power = service._data.get("power")
     if service._update_power(pid, state="failed", message=f"已取消后续操作：{exc}"):
+        service._release_power_windows(power.get("paused_windows", ()) if power else ())
         service.alert("power-stop-failed", "录像收尾未完成", f"后续定时操作已取消：{exc}", "error")
 
 
@@ -252,10 +257,12 @@ def power_tick(service, now: float, *, active_window_fn, get_process_manager, ge
                 or process_manager.is_running()
                 or danmaku_manager.status()["count"]
             ):
+                service._release_power_windows(current.get("paused_windows", ()))
                 service._update_power(
                     pid,
                     state="needs_confirmation",
                     message="受影响的计划、录制或弹幕采集已变化，请重新确认",
+                    paused_windows=[],
                 )
                 return
             service._update_power(pid, state="executing", message="正在提交系统操作")

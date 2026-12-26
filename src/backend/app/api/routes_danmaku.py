@@ -177,7 +177,12 @@ def stop(payload: dict) -> dict:
 
 @router.post("/stop-all")
 def stop_all() -> dict:
-    danmaku_manager.stop_all("手动停止")
+    with _control_lock:
+        persistent = getattr(danmaku_manager, "stop_all_persistent", None)
+        if callable(persistent):
+            result = persistent("手动停止全部")
+            return result if isinstance(result, dict) else {"ok": True}
+        danmaku_manager.stop_all("手动停止")
     return {"ok": True}
 
 
